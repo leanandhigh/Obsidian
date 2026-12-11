@@ -563,6 +563,20 @@ end)
 
 Library:AddDraggableLabel("This is a Draggable Label")
 
+-- Inventory Viewer: grid of a player's items (same look as the Keybinds menu)
+local InventoryViewer = Library:CreateInventoryViewer({ Title = "Inventory", Visible = false })
+-- Track fills the grid from the Backpack / Character and keeps it updated.
+-- For manual control use InventoryViewer:AddTool(Name, ImageId, { Equipped = true }) and :RemoveAllTools().
+InventoryViewer:Track(game:GetService("Players").LocalPlayer)
+
+-- Target HUD (indicator): avatar, name, health bar and status pills
+local TargetHud = Library:CreateTargetHud({ Title = "Target", Visible = false })
+TargetHud:AddStatus("Manipulated")                                  -- preset colour (orange)
+TargetHud:AddStatus("Wallbangable")                                 -- preset colour (red)
+TargetHud:AddStatus("Target", { Color = "AccentColor", Text = "Locked" }) -- follows the theme accent
+TargetHud:Track(game:GetService("Players").LocalPlayer)             -- your target here; keeps health in sync
+TargetHud:SetInfo("12 studs")                                       -- optional line under the name
+
 local MenuGroup = Tabs["UI Settings"]:AddGroupbox({
 	Side = "Left",
 	Name = "Menu",
@@ -574,6 +588,38 @@ MenuGroup:AddToggle("KeybindMenuOpen", {
 	Text = "Open Keybind Menu",
 	Callback = function(value)
 		Library.KeybindFrame.Visible = value
+	end,
+})
+
+MenuGroup:AddToggle("InventoryViewerOpen", {
+	Default = false,
+	Text = "Open Inventory Viewer",
+	Callback = function(value)
+		InventoryViewer:SetVisible(value)
+	end,
+})
+
+MenuGroup:AddToggle("TargetHudOpen", {
+	Default = false,
+	Text = "Open Target HUD",
+	Callback = function(value)
+		TargetHud:SetVisible(value)
+	end,
+})
+
+MenuGroup:AddToggle("TargetManipulated", {
+	Default = false,
+	Text = "Status: Manipulated",
+	Callback = function(value)
+		TargetHud:SetStatus("Manipulated", value)
+	end,
+})
+
+MenuGroup:AddToggle("TargetWallbangable", {
+	Default = false,
+	Text = "Status: Wallbangable",
+	Callback = function(value)
+		TargetHud:SetStatus("Wallbangable", value)
 	end,
 })
 

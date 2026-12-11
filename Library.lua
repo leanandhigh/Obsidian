@@ -13570,6 +13570,1002 @@ Library:GiveSignal(Players.PlayerRemoving:Connect(OnPlayerChange))
 Library:GiveSignal(Teams.ChildAdded:Connect(OnTeamChange))
 Library:GiveSignal(Teams.ChildRemoved:Connect(OnTeamChange))
 
+--[[
+    Inventory Viewer - grid of the player's items
+    local Inventory = Library:CreateInventoryViewer({
+        Title = "Inventory",                 -- header text when no player is set
+        Width = 264,                         -- frame width (items wrap into rows)
+        CellSize = 54,                       -- size of each item slot
+        Position = UDim2?,                   -- defaults to the right edge, centred vertically
+        Visible = true,
+        EmptyText = "No items",
+        ShowEquipped = true,                 -- outline the equipped tool with the accent colour
+    })
+        local Item = Inventory:AddTool("Glock", 1234567, { Equipped = true, Amount = 2 })
+        Item:SetEquipped(bool), Item:SetName(str), Item:SetImage(id), Item:SetAmount(n?), Item:Remove()
+        Inventory:RemoveAllTools()
+        Inventory:SetPlayer(Player)          -- header only
+        Inventory:Track(Player)              -- header + auto-fills from Backpack / Character, keeps updating
+        Inventory:Untrack(), SetTitle, SetVisible, Toggle, Destroy
+
+    Target HUD (indicator) - avatar, name, health bar and statuses
+    local Hud = Library:CreateTargetHud({
+        Title = "Target",
+        Width = 280,
+        Position = UDim2?,                   -- defaults to bottom centre
+        Visible = true,
+        HealthColor = nil,                   -- Color3 / scheme key; nil = red -> green by health
+    })
+        Hud:SetPlayer(Player)                -- avatar + name (nil clears it)
+        Hud:SetHealth(Health, MaxHealth?)
+        Hud:Track(Player)                    -- SetPlayer + keeps health in sync with the Humanoid
+        Hud:Untrack()
+        Hud:SetInfo("12m | Glock")           -- optional small line under the name ("" hides it)
+
+        Hud:AddStatus("Manipulated")                                  -- preset colour, hidden until set
+        Hud:AddStatus("Wallbangable", { Color = "AccentColor", Text = "Wallbang", Active = true })
+        Hud:SetStatus("Manipulated", true)                            -- show / hide (creates it if missing)
+        Hud:SetStatuses({ Manipulated = true, Wallbangable = false })
+        Hud:GetStatus(Name), Hud:ClearStatuses()
+        Status:SetActive(bool), Status:SetText(str), Status:SetColor(Color3 | "SchemeKey"), Status:Remove()
+        Hud:SetTitle, SetVisible, Toggle, Destroy
+        Colours can be a Color3 or a scheme key ("AccentColor", "RedColor", ...) so they follow the theme.
+        Presets live in Library.StatusPresets.
+]]
+Library.StatusPresets = {
+    Manipulated = Color3.fromRGB(255, 170, 50),
+    Wallbangable = Color3.fromRGB(255, 70, 70),
+    Visible = Color3.fromRGB(80, 220, 120),
+    Knocked = Color3.fromRGB(255, 90, 160),
+    Downed = Color3.fromRGB(255, 90, 160),
+    Forcefield = Color3.fromRGB(90, 170, 255),
+    Armored = Color3.fromRGB(150, 160, 255),
+    Friend = Color3.fromRGB(80, 220, 120),
+    Target = "AccentColor",
+}
+Library.InventoryStatusPresets = Library.StatusPresets
+Library.HudElements = {}
+
+local function SetThemedProperty(Target: Instance, Property: string, Value: any)
+    local Registry = Library.Registry[Target] or {}
+
+    if typeof(Value) == "string" or typeof(Value) == "function" then
+        Registry[Property] = Value
+        Target[Property] = GetSchemeValue(Value) or (typeof(Value) == "function" and Value()) or Library.Scheme.AccentColor
+    else
+        Registry[Property] = nil
+        Target[Property] = Value
+    end
+
+    if GetTableSize(Registry) > 0 then
+        Library.Registry[Target] = Registry
+    else
+        Library.Registry[Target] = nil
+    end
+end
+
+local function FadeIn(Targets)
+    for Target, Goal in Targets do
+        local Ok = pcall(function()
+            TweenService:Create(Target, Library.TweenInfo, Goal):Play()
+        end)
+        if not Ok then
+            for Property, Value in Goal do
+                Target[Property] = Value
+            end
+        end
+    end
+end
+
+--// Panel in the same style as the Keybinds menu: rounded frame, header, divider, vertical list
+local function CreateHudPanel(Info, DefaultTitle: string, DefaultWidth: number, DefaultPosition: UDim2, DefaultAnchor: Vector2)
+    local Holder = New("Frame", {
+        AnchorPoint = Info.Position and (Info.AnchorPoint or Vector2.zero) or DefaultAnchor,
+        AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundColor3 = "BackgroundColor",
+        Position = Info.Position or DefaultPosition,
+        Size = UDim2.fromOffset(Info.Width or DefaultWidth, 0),
+        Visible = Info.Visible ~= false,
+        ZIndex = 10,
+        Parent = ScreenGui,
+    })
+    table.insert(
+        Library.Corners,
+        New("UICorner", {
+            CornerRadius = UDim.new(0, Library.CornerRadius),
+            Parent = Holder,
+        })
+    )
+    table.insert(
+        Library.Scales,
+        New("UIScale", {
+            Parent = Holder,
+        })
+    )
+    Library:AddOutline(Holder)
+
+    New("UIListLayout", {
+        FillDirection = Enum.FillDirection.Vertical,
+        Parent = Holder,
+    })
+
+    local Header = New("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 34),
+        LayoutOrder = 1,
+        Parent = Holder,
+    })
+    New("UIPadding", {
+        PaddingLeft = UDim.new(0, 12),
+        PaddingRight = UDim.new(0, 12),
+        Parent = Header,
+    })
+
+    local TitleLabel = New("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, -60, 1, 0),
+        Text = Info.Title or DefaultTitle,
+        TextSize = 15,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = Header,
+    })
+
+    local SideLabel = New("TextLabel", {
+        AnchorPoint = Vector2.new(1, 0),
+        BackgroundTransparency = 1,
+        Position = UDim2.fromScale(1, 0),
+        Size = UDim2.new(0, 60, 1, 0),
+        Text = "",
+        TextSize = 13,
+        TextTransparency = 0.5,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Parent = Header,
+    })
+
+    Library:MakeLine(Holder, {
+        Size = UDim2.new(1, 0, 0, 1),
+        LayoutOrder = 2,
+    })
+
+    Library:MakeDraggable(Holder, Header, true)
+
+    if not table.find(Library.DraggableElements, Holder) then
+        table.insert(Library.DraggableElements, Holder)
+    end
+    if not Info.Position then
+        PositionDraggable(Holder, Holder.Position)
+    end
+
+    return Holder, TitleLabel, SideLabel
+end
+
+local function RegisterHudElement(Element, Holder: GuiObject)
+    function Element:SetVisible(Visible: boolean)
+        Holder.Visible = Visible == true
+    end
+
+    function Element:Toggle()
+        Holder.Visible = not Holder.Visible
+    end
+
+    function Element:Destroy()
+        if Element.Destroyed then
+            return
+        end
+        Element.Destroyed = true
+
+        if Element.Untrack then
+            Element:Untrack()
+        end
+
+        local ElementIndex = table.find(Library.DraggableElements, Holder)
+        if ElementIndex then
+            table.remove(Library.DraggableElements, ElementIndex)
+        end
+
+        local HudIndex = table.find(Library.HudElements, Element)
+        if HudIndex then
+            table.remove(Library.HudElements, HudIndex)
+        end
+
+        Holder:Destroy()
+    end
+
+    Element.Holder = Holder
+    table.insert(Library.HudElements, Element)
+end
+
+--// Inventory Viewer \\--
+function Library:CreateInventoryViewer(Info)
+    Info = Info or {}
+
+    local CellSize = Info.CellSize or 54
+    local ShowEquipped = Info.ShowEquipped ~= false
+    local BaseTitle = Info.Title or "Inventory"
+
+    local Viewer = {
+        Items = {},
+        ItemOrder = 0,
+        Player = nil,
+        Destroyed = false,
+        TrackConnections = {},
+        TrackedTools = {},
+    }
+
+    local Holder, TitleLabel, CountLabel =
+        CreateHudPanel(Info, "Inventory", 264, UDim2.new(1, -6, 0.5, 0), Vector2.new(1, 0.5))
+
+    local Container = New("Frame", {
+        AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 0),
+        LayoutOrder = 3,
+        Parent = Holder,
+    })
+    New("UIGridLayout", {
+        CellPadding = UDim2.fromOffset(5, 5),
+        CellSize = UDim2.fromOffset(CellSize, CellSize),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Parent = Container,
+    })
+    New("UIPadding", {
+        PaddingBottom = UDim.new(0, 7),
+        PaddingLeft = UDim.new(0, 7),
+        PaddingRight = UDim.new(0, 7),
+        PaddingTop = UDim.new(0, 7),
+        Parent = Container,
+    })
+
+    local EmptyLabel = New("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 28),
+        Text = Info.EmptyText or "No items",
+        TextSize = 13,
+        TextTransparency = 0.5,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        LayoutOrder = 4,
+        Parent = Holder,
+    })
+    New("UIPadding", {
+        PaddingLeft = UDim.new(0, 12),
+        Parent = EmptyLabel,
+    })
+
+    Viewer.Container = Container
+
+    local function UpdateCount()
+        local Count = #Viewer.Items
+        CountLabel.Text = string.format("%d %s", Count, Count == 1 and "item" or "items")
+        Container.Visible = Count > 0
+        EmptyLabel.Visible = Count == 0
+    end
+
+    function Viewer:SetTitle(Text: string)
+        BaseTitle = Text
+        if not Viewer.Player then
+            TitleLabel.Text = Text
+        end
+    end
+
+    function Viewer:SetPlayer(Player)
+        Viewer.Player = Player
+
+        if not Player then
+            TitleLabel.Text = BaseTitle
+            return
+        end
+
+        local Name = typeof(Player) == "Instance" and Player.Name or tostring(Player)
+        TitleLabel.Text = Name .. "'s Inventory"
+    end
+
+    function Viewer:AddTool(Name: string, Image, ItemInfo)
+        ItemInfo = ItemInfo or {}
+        Viewer.ItemOrder += 1
+
+        local Item = {
+            Name = Name,
+            Equipped = false,
+            Order = ItemInfo.Order or Viewer.ItemOrder,
+        }
+
+        local Slot = New("Frame", {
+            BackgroundColor3 = "MainColor",
+            LayoutOrder = Item.Order,
+            Parent = Container,
+        })
+        New("UICorner", {
+            CornerRadius = UDim.new(0, 6),
+            Parent = Slot,
+        })
+        local Stroke = New("UIStroke", {
+            Color = "OutlineColor",
+            Parent = Slot,
+        })
+
+        local Icon = New("ImageLabel", {
+            AnchorPoint = Vector2.new(0.5, 0),
+            Position = UDim2.new(0.5, 0, 0, 5),
+            Size = UDim2.new(1, -18, 1, -22),
+            SizeConstraint = Enum.SizeConstraint.RelativeYY,
+            ScaleType = Enum.ScaleType.Fit,
+            Parent = Slot,
+        })
+
+        local Placeholder = New("TextLabel", {
+            AnchorPoint = Vector2.new(0.5, 0),
+            BackgroundTransparency = 1,
+            Position = UDim2.new(0.5, 0, 0, 5),
+            Size = UDim2.new(1, -10, 1, -22),
+            Text = "",
+            TextSize = 18,
+            TextTransparency = 0.4,
+            Visible = false,
+            Parent = Slot,
+        })
+
+        local NameLabel = New("TextLabel", {
+            AnchorPoint = Vector2.new(0.5, 1),
+            BackgroundTransparency = 1,
+            Position = UDim2.new(0.5, 0, 1, -3),
+            Size = UDim2.new(1, -6, 0, 13),
+            Text = Name,
+            TextSize = 11,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            Parent = Slot,
+        })
+
+        local AmountLabel = New("TextLabel", {
+            AnchorPoint = Vector2.new(1, 0),
+            BackgroundTransparency = 1,
+            Position = UDim2.new(1, -4, 0, 2),
+            Size = UDim2.fromOffset(20, 12),
+            Text = "",
+            TextSize = 11,
+            TextTransparency = 0.3,
+            TextXAlignment = Enum.TextXAlignment.Right,
+            Visible = false,
+            Parent = Slot,
+        })
+
+        function Item:SetName(NewName: string)
+            Item.Name = NewName
+            NameLabel.Text = NewName
+            if Placeholder.Visible then
+                Placeholder.Text = string.upper(string.sub(NewName, 1, 1))
+            end
+        end
+
+        function Item:SetImage(NewImage)
+            local CustomIcon = NewImage and Trim(tostring(NewImage)) ~= "" and Library:GetCustomIcon(tostring(NewImage))
+
+            if CustomIcon then
+                Icon.Image = CustomIcon.Url
+                Icon.ImageRectOffset = CustomIcon.ImageRectOffset
+                Icon.ImageRectSize = CustomIcon.ImageRectSize
+                Icon.Visible = true
+                Placeholder.Visible = false
+            else
+                Icon.Visible = false
+                Placeholder.Visible = true
+                Placeholder.Text = string.upper(string.sub(Item.Name, 1, 1))
+            end
+        end
+
+        function Item:SetAmount(Amount: number?)
+            AmountLabel.Visible = Amount ~= nil and Amount > 1
+            AmountLabel.Text = Amount and ("x" .. tostring(Amount)) or ""
+        end
+
+        function Item:SetEquipped(Equipped: boolean)
+            Item.Equipped = Equipped == true
+            Slot.LayoutOrder = (Item.Equipped and -100000 or 0) + Item.Order
+
+            if ShowEquipped then
+                SetThemedProperty(Stroke, "Color", Item.Equipped and "AccentColor" or "OutlineColor")
+                SetThemedProperty(Slot, "BackgroundColor3", Item.Equipped and function()
+                    return Library:GetBetterColor(Library.Scheme.MainColor, 6)
+                end or "MainColor")
+            end
+        end
+
+        function Item:Remove()
+            local Index = table.find(Viewer.Items, Item)
+            if Index then
+                table.remove(Viewer.Items, Index)
+            end
+
+            Slot:Destroy()
+            UpdateCount()
+        end
+
+        Item.Slot = Slot
+        Item:SetImage(Image)
+        Item:SetAmount(ItemInfo.Amount)
+        Item:SetEquipped(ItemInfo.Equipped)
+
+        Icon.ImageTransparency = 1
+        NameLabel.TextTransparency = 1
+        FadeIn({
+            [Icon] = { ImageTransparency = 0 },
+            [NameLabel] = { TextTransparency = 0 },
+        })
+
+        table.insert(Viewer.Items, Item)
+        UpdateCount()
+
+        return Item
+    end
+
+    function Viewer:RemoveAllTools()
+        for Index = #Viewer.Items, 1, -1 do
+            Viewer.Items[Index]:Remove()
+        end
+
+        table.clear(Viewer.Items)
+        table.clear(Viewer.TrackedTools)
+        Viewer.ItemOrder = 0
+        UpdateCount()
+    end
+
+    function Viewer:Untrack()
+        for _, Connection in Viewer.TrackConnections do
+            if Connection.Connected then
+                Connection:Disconnect()
+            end
+        end
+        table.clear(Viewer.TrackConnections)
+
+        Viewer.TrackedPlayer = nil
+    end
+
+    local function SyncTools(Player)
+        local Seen = {}
+
+        local function Collect(Parent, Equipped)
+            if not Parent then
+                return
+            end
+
+            for _, Child in Parent:GetChildren() do
+                if Child:IsA("Tool") or Child:IsA("HopperBin") then
+                    Seen[Child] = Equipped
+
+                    local Item = Viewer.TrackedTools[Child]
+                    if not Item then
+                        Item = Viewer:AddTool(Child.Name, Child:IsA("Tool") and Child.TextureId or nil, { Equipped = Equipped })
+                        Viewer.TrackedTools[Child] = Item
+                    elseif Item.Equipped ~= Equipped then
+                        Item:SetEquipped(Equipped)
+                    end
+                end
+            end
+        end
+
+        Collect(Player.Character, true)
+        Collect(Player:FindFirstChildOfClass("Backpack"), false)
+
+        for Tool, Item in Viewer.TrackedTools do
+            if Seen[Tool] == nil then
+                Viewer.TrackedTools[Tool] = nil
+                Item:Remove()
+            end
+        end
+    end
+
+    function Viewer:Track(Player: Player)
+        Viewer:Untrack()
+        Viewer:RemoveAllTools()
+        Viewer:SetPlayer(Player)
+
+        if not Player then
+            return
+        end
+
+        Viewer.TrackedPlayer = Player
+
+        local Queued = false
+        local function Refresh()
+            if Queued then
+                return
+            end
+            Queued = true
+
+            task.defer(function()
+                Queued = false
+                if Viewer.Destroyed or Viewer.TrackedPlayer ~= Player then
+                    return
+                end
+                SyncTools(Player)
+            end)
+        end
+
+        local function Watch(Parent)
+            if not Parent then
+                return
+            end
+
+            table.insert(Viewer.TrackConnections, Parent.ChildAdded:Connect(Refresh))
+            table.insert(Viewer.TrackConnections, Parent.ChildRemoved:Connect(Refresh))
+        end
+
+        Watch(Player.Character)
+        Watch(Player:FindFirstChildOfClass("Backpack"))
+
+        table.insert(Viewer.TrackConnections, Player.CharacterAdded:Connect(function(Character)
+            Watch(Character)
+            Refresh()
+        end))
+        table.insert(Viewer.TrackConnections, Player.ChildAdded:Connect(function(Child)
+            if Child:IsA("Backpack") then
+                Watch(Child)
+                Refresh()
+            end
+        end))
+        table.insert(Viewer.TrackConnections, Player.AncestryChanged:Connect(function(_, Parent)
+            if not Parent then
+                Viewer:Untrack()
+                Viewer:RemoveAllTools()
+            end
+        end))
+
+        SyncTools(Player)
+    end
+
+    RegisterHudElement(Viewer, Holder)
+    UpdateCount()
+
+    return Viewer
+end
+
+--// Target HUD (Indicator) \\--
+function Library:CreateTargetHud(Info)
+    Info = Info or {}
+
+    local HealthColor = Info.HealthColor
+
+    local Hud = {
+        Statuses = {},
+        StatusOrder = 0,
+        Player = nil,
+        Health = 0,
+        MaxHealth = 100,
+        Destroyed = false,
+        TrackConnections = {},
+    }
+
+    local Holder, TitleLabel, SideLabel =
+        CreateHudPanel(Info, "Target", 280, UDim2.new(0.5, 0, 1, -120), Vector2.new(0.5, 1))
+
+    --// Body: avatar on the left, name / info / health on the right
+    local Body = New("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 72),
+        LayoutOrder = 3,
+        Parent = Holder,
+    })
+    New("UIPadding", {
+        PaddingBottom = UDim.new(0, 8),
+        PaddingLeft = UDim.new(0, 8),
+        PaddingRight = UDim.new(0, 10),
+        PaddingTop = UDim.new(0, 8),
+        Parent = Body,
+    })
+
+    local AvatarFrame = New("Frame", {
+        BackgroundColor3 = "MainColor",
+        Size = UDim2.fromOffset(56, 56),
+        Parent = Body,
+    })
+    New("UICorner", {
+        CornerRadius = UDim.new(0, 6),
+        Parent = AvatarFrame,
+    })
+    New("UIStroke", {
+        Color = "OutlineColor",
+        Parent = AvatarFrame,
+    })
+    local Avatar = New("ImageLabel", {
+        Image = "rbxasset://textures/ui/GuiImagePlaceholder.png",
+        Size = UDim2.fromScale(1, 1),
+        Parent = AvatarFrame,
+    })
+    New("UICorner", {
+        CornerRadius = UDim.new(0, 6),
+        Parent = Avatar,
+    })
+
+    local Details = New("Frame", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(66, 0),
+        Size = UDim2.new(1, -66, 1, 0),
+        Parent = Body,
+    })
+
+    local NameLabel = New("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 16),
+        Text = "No target",
+        TextSize = 14,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = Details,
+    })
+
+    local InfoLabel = New("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(0, 18),
+        Size = UDim2.new(1, 0, 0, 14),
+        Text = "",
+        TextSize = 12,
+        TextTransparency = 0.5,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = Details,
+    })
+
+    local HealthText = New("TextLabel", {
+        AnchorPoint = Vector2.new(0, 1),
+        BackgroundTransparency = 1,
+        Position = UDim2.new(0, 0, 1, -10),
+        Size = UDim2.new(1, 0, 0, 12),
+        Text = "Health",
+        TextSize = 12,
+        TextTransparency = 0.3,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = Details,
+    })
+
+    local HealthBar = New("Frame", {
+        AnchorPoint = Vector2.new(0, 1),
+        BackgroundColor3 = "MainColor",
+        Position = UDim2.fromScale(0, 1),
+        Size = UDim2.new(1, 0, 0, 8),
+        Parent = Details,
+    })
+    New("UICorner", {
+        CornerRadius = UDim.new(1, 0),
+        Parent = HealthBar,
+    })
+    New("UIStroke", {
+        Color = "OutlineColor",
+        Parent = HealthBar,
+    })
+
+    local HealthFill = New("Frame", {
+        BackgroundColor3 = "AccentColor",
+        Size = UDim2.fromScale(1, 1),
+        Parent = HealthBar,
+    })
+    New("UICorner", {
+        CornerRadius = UDim.new(1, 0),
+        Parent = HealthFill,
+    })
+
+    --// Status pills
+    local StatusBar = New("Frame", {
+        AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 0),
+        LayoutOrder = 5,
+        Visible = false,
+        Parent = Holder,
+    })
+    New("UIListLayout", {
+        FillDirection = Enum.FillDirection.Horizontal,
+        Padding = UDim.new(0, 5),
+        Wraps = true,
+        Parent = StatusBar,
+    })
+    New("UIPadding", {
+        PaddingBottom = UDim.new(0, 8),
+        PaddingLeft = UDim.new(0, 8),
+        PaddingRight = UDim.new(0, 8),
+        Parent = StatusBar,
+    })
+
+    Hud.StatusBar = StatusBar
+    Hud.Avatar = Avatar
+
+    local function UpdateStatusBar()
+        local AnyActive = false
+        for _, Status in Hud.Statuses do
+            if Status.Active then
+                AnyActive = true
+                break
+            end
+        end
+        StatusBar.Visible = AnyActive
+    end
+
+    --// Header / player
+    function Hud:SetTitle(Text: string)
+        TitleLabel.Text = Text
+    end
+
+    function Hud:SetInfo(Text: string?)
+        InfoLabel.Text = Text or ""
+    end
+
+    function Hud:SetPlayer(Player)
+        Hud.Player = Player
+
+        if not Player then
+            NameLabel.Text = "No target"
+            InfoLabel.Text = ""
+            Avatar.Image = "rbxasset://textures/ui/GuiImagePlaceholder.png"
+            return
+        end
+
+        if typeof(Player) == "Instance" and Player:IsA("Player") then
+            if Player.DisplayName ~= Player.Name then
+                NameLabel.Text = string.format("%s <font transparency=\"0.5\">@%s</font>", Player.DisplayName, Player.Name)
+            else
+                NameLabel.Text = Player.Name
+            end
+            Avatar.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", Player.UserId)
+        else
+            NameLabel.Text = typeof(Player) == "Instance" and Player.Name or tostring(Player)
+            Avatar.Image = "rbxasset://textures/ui/GuiImagePlaceholder.png"
+        end
+    end
+    Hud.ChangeProfile = Hud.SetPlayer
+
+    function Hud:SetHealth(Health: number, MaxHealth: number?)
+        Hud.MaxHealth = math.max(MaxHealth or Hud.MaxHealth, 1)
+        Hud.Health = math.clamp(Health or 0, 0, Hud.MaxHealth)
+
+        local Ratio = Hud.Health / Hud.MaxHealth
+        HealthText.Text = string.format("%d / %d", math.floor(Hud.Health + 0.5), math.floor(Hud.MaxHealth + 0.5))
+        SideLabel.Text = string.format("%d%%", math.floor(Ratio * 100 + 0.5))
+
+        if HealthColor then
+            SetThemedProperty(HealthFill, "BackgroundColor3", HealthColor)
+        else
+            SetThemedProperty(HealthFill, "BackgroundColor3", Color3.fromRGB(255, 70, 70):Lerp(Color3.fromRGB(80, 220, 120), Ratio))
+        end
+
+        HealthFill.Visible = Ratio > 0
+        local Goal = { Size = UDim2.fromScale(Ratio, 1) }
+        local Ok = pcall(function()
+            TweenService:Create(HealthFill, Library.TweenInfo, Goal):Play()
+        end)
+        if not Ok then
+            HealthFill.Size = Goal.Size
+        end
+    end
+    Hud.ChangeHealth = Hud.SetHealth
+
+    function Hud:SetHealthColor(Color)
+        HealthColor = Color
+        Hud:SetHealth(Hud.Health, Hud.MaxHealth)
+    end
+
+    --// Tracking
+    function Hud:Untrack()
+        for _, Connection in Hud.TrackConnections do
+            if Connection.Connected then
+                Connection:Disconnect()
+            end
+        end
+        table.clear(Hud.TrackConnections)
+
+        Hud.TrackedPlayer = nil
+    end
+
+    function Hud:Track(Player: Player)
+        Hud:Untrack()
+        Hud:SetPlayer(Player)
+
+        if not Player then
+            Hud:SetHealth(0, 100)
+            return
+        end
+
+        Hud.TrackedPlayer = Player
+        local HumanoidConnections = {}
+
+        local function ClearHumanoid()
+            for _, Connection in HumanoidConnections do
+                Connection:Disconnect()
+            end
+            table.clear(HumanoidConnections)
+        end
+
+        local function HookCharacter(Character)
+            ClearHumanoid()
+
+            if not Character then
+                Hud:SetHealth(0)
+                return
+            end
+
+            local Humanoid = Character:FindFirstChildOfClass("Humanoid") or Character:WaitForChild("Humanoid", 5)
+            if Hud.TrackedPlayer ~= Player or Hud.Destroyed then
+                return
+            end
+            if not Humanoid then
+                Hud:SetHealth(0)
+                return
+            end
+
+            local function Update()
+                Hud:SetHealth(Humanoid.Health, Humanoid.MaxHealth)
+            end
+
+            table.insert(HumanoidConnections, Humanoid.HealthChanged:Connect(Update))
+            table.insert(HumanoidConnections, Humanoid:GetPropertyChangedSignal("MaxHealth"):Connect(Update))
+            Update()
+        end
+
+        table.insert(Hud.TrackConnections, Player.CharacterAdded:Connect(function(Character)
+            task.spawn(HookCharacter, Character)
+        end))
+        table.insert(Hud.TrackConnections, Player.AncestryChanged:Connect(function(_, Parent)
+            if not Parent then
+                Hud:Untrack()
+                Hud:SetPlayer(nil)
+                Hud:SetHealth(0, 100)
+            end
+        end))
+        --// lets Untrack() also drop the humanoid connections
+        table.insert(Hud.TrackConnections, {
+            Connected = true,
+            Disconnect = function(self)
+                self.Connected = false
+                ClearHumanoid()
+            end,
+        })
+
+        task.spawn(HookCharacter, Player.Character)
+    end
+
+    --// Statuses
+    function Hud:AddStatus(Name: string, StatusInfo)
+        assert(typeof(Name) == "string", "Status name must be a string.")
+
+        if Hud.Statuses[Name] then
+            return Hud.Statuses[Name]
+        end
+
+        StatusInfo = StatusInfo or {}
+        Hud.StatusOrder += 1
+
+        local Status = {
+            Name = Name,
+            Active = StatusInfo.Active == true,
+            Color = StatusInfo.Color or Library.StatusPresets[Name] or "AccentColor",
+        }
+
+        local Pill = New("Frame", {
+            AutomaticSize = Enum.AutomaticSize.X,
+            BackgroundColor3 = "MainColor",
+            Size = UDim2.fromOffset(0, 20),
+            LayoutOrder = StatusInfo.Order or Hud.StatusOrder,
+            Visible = Status.Active,
+            Parent = StatusBar,
+        })
+        New("UICorner", {
+            CornerRadius = UDim.new(0, 5),
+            Parent = Pill,
+        })
+        local Stroke = New("UIStroke", {
+            Color = "OutlineColor",
+            Transparency = 0.35,
+            Parent = Pill,
+        })
+        New("UIPadding", {
+            PaddingLeft = UDim.new(0, 7),
+            PaddingRight = UDim.new(0, 8),
+            Parent = Pill,
+        })
+        New("UIListLayout", {
+            FillDirection = Enum.FillDirection.Horizontal,
+            Padding = UDim.new(0, 6),
+            VerticalAlignment = Enum.VerticalAlignment.Center,
+            Parent = Pill,
+        })
+
+        local Dot = New("Frame", {
+            BackgroundColor3 = "AccentColor",
+            Size = UDim2.fromOffset(6, 6),
+            LayoutOrder = 1,
+            Parent = Pill,
+        })
+        New("UICorner", {
+            CornerRadius = UDim.new(1, 0),
+            Parent = Dot,
+        })
+
+        local Label = New("TextLabel", {
+            AutomaticSize = Enum.AutomaticSize.X,
+            BackgroundTransparency = 1,
+            Size = UDim2.fromOffset(0, 20),
+            Text = StatusInfo.Text or Name,
+            TextSize = 12,
+            LayoutOrder = 2,
+            Parent = Pill,
+        })
+
+        function Status:SetColor(Color)
+            Status.Color = Color
+            SetThemedProperty(Dot, "BackgroundColor3", Color)
+            SetThemedProperty(Stroke, "Color", Color)
+        end
+
+        function Status:SetText(Text: string)
+            Label.Text = Text
+        end
+
+        function Status:SetActive(Active: boolean)
+            local WasActive = Status.Active
+            Status.Active = Active == true
+            Pill.Visible = Status.Active
+            UpdateStatusBar()
+
+            if Status.Active and not WasActive then
+                Label.TextTransparency = 1
+                Dot.BackgroundTransparency = 1
+                FadeIn({
+                    [Label] = { TextTransparency = 0 },
+                    [Dot] = { BackgroundTransparency = 0 },
+                })
+            end
+        end
+        Status.SetVisible = Status.SetActive
+
+        function Status:Remove()
+            Hud.Statuses[Name] = nil
+            Pill:Destroy()
+            UpdateStatusBar()
+        end
+
+        Status.Pill = Pill
+        Status:SetColor(Status.Color)
+        Hud.Statuses[Name] = Status
+        UpdateStatusBar()
+
+        return Status
+    end
+
+    function Hud:GetStatus(Name: string)
+        return Hud.Statuses[Name]
+    end
+
+    function Hud:SetStatus(Name: string, Active: boolean, StatusInfo)
+        local Status = Hud.Statuses[Name] or Hud:AddStatus(Name, StatusInfo)
+        Status:SetActive(Active ~= false)
+        return Status
+    end
+
+    function Hud:SetStatuses(Statuses: { [string]: boolean })
+        for Name, Active in Statuses do
+            Hud:SetStatus(Name, Active == true)
+        end
+    end
+
+    function Hud:ClearStatuses()
+        for _, Status in Hud.Statuses do
+            Status:SetActive(false)
+        end
+    end
+
+    RegisterHudElement(Hud, Holder)
+    Hud:SetHealth(Info.Health or 100, Info.MaxHealth or 100)
+
+    return Hud
+end
+
+--// Aliases
+Library.InventoryViewer = function(self, Info)
+    return Library:CreateInventoryViewer(Info)
+end
+Library.Indicator = function(self, Info)
+    return Library:CreateTargetHud(Info)
+end
+Library.CreateIndicator = Library.Indicator
+
 function Library:Unload()
     Library.Unloaded = true
 
@@ -13611,6 +14607,14 @@ function Library:Unload()
     if Library.ActiveLoading then
         Library.ActiveLoading:Destroy()
     end
+
+    for Index = #Library.HudElements, 1, -1 do
+        local Element = Library.HudElements[Index]
+        if Element and Element.Destroy then
+            pcall(Element.Destroy, Element)
+        end
+    end
+    table.clear(Library.HudElements)
 
     if ScreenGui then
         ScreenGui:Destroy()
