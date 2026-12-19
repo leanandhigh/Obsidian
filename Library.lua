@@ -1664,26 +1664,10 @@ function Library:MakeDraggable(UI: GuiObject, DragFrame: GuiObject, IgnoreToggle
     local Dragging = false
     local Changed
     local InputBegan
-    local ActiveInputConnection
-
-    local function CleanupActiveDrag()
-        Dragging = false
-        if Changed and Changed.Connected then
-            Changed:Disconnect()
-            Changed = nil
-        end
-        if ActiveInputConnection and ActiveInputConnection.Connected then
-            ActiveInputConnection:Disconnect()
-            ActiveInputConnection = nil
-        end
-    end
+    local InputChanged
 
     InputBegan = DragFrame.InputBegan:Connect(function(Input: InputObject)
-        if not IsClickInput(Input) or IsMainWindow and Library.CantDragForced or Dragging then
-            return
-        end
-
-        if (not IgnoreToggled and not Library.Toggled) or not (ScreenGui and ScreenGui.Parent) then
+        if not IsClickInput(Input) or IsMainWindow and Library.CantDragForced then
             return
         end
 
@@ -1692,40 +1676,59 @@ function Library:MakeDraggable(UI: GuiObject, DragFrame: GuiObject, IgnoreToggle
         Dragging = true
 
         Changed = Input.Changed:Connect(function()
-            if Input.UserInputState == Enum.UserInputState.End then
-                CleanupActiveDrag()
-            end
-        end)
-
-        --// Follow mouse / touch movement (fires every frame the pointer moves, so dragging stays smooth).
-        --// For touch, only follow the finger that started the drag.
-        ActiveInputConnection = UserInputService.InputChanged:Connect(function(MoveInput: InputObject)
-            if not Dragging or not IsHoverInput(MoveInput) then return end
-            if Input.UserInputType == Enum.UserInputType.Touch and MoveInput ~= Input then return end
-            if Input.UserInputType ~= Enum.UserInputType.Touch and MoveInput.UserInputType ~= Enum.UserInputType.MouseMovement then return end
-
-            if (not IgnoreToggled and not Library.Toggled) or (IsMainWindow and Library.CantDragForced) or not (ScreenGui and ScreenGui.Parent) then
-                CleanupActiveDrag()
+            if Input.UserInputState ~= Enum.UserInputState.End then
                 return
             end
 
-            local Delta = MoveInput.Position - StartPos
-            UI.Position = UDim2.new(
-                FramePos.X.Scale, 
-                FramePos.X.Offset + Delta.X, 
-                FramePos.Y.Scale, 
-                FramePos.Y.Offset + Delta.Y
-            )
+            Dragging = false
+            if Changed and Changed.Connected then
+                Changed:Disconnect()
+                Changed = nil
+            end
         end)
     end)
 
+    InputChanged = UserInputService.InputChanged:Connect(function(Input: InputObject)
+        if
+            (not IgnoreToggled and not Library.Toggled)
+            or (IsMainWindow and Library.CantDragForced)
+            or not (ScreenGui and ScreenGui.Parent)
+        then
+            Dragging = false
+            if Changed and Changed.Connected then
+                Changed:Disconnect()
+                Changed = nil
+            end
+
+            return
+        end
+
+        if Dragging and IsHoverInput(Input) then
+            local Delta = Input.Position - StartPos
+            UI.Position =
+                UDim2.new(FramePos.X.Scale, FramePos.X.Offset + Delta.X, FramePos.Y.Scale, FramePos.Y.Offset + Delta.Y)
+        end
+    end)
+
+    Library:GiveSignal(InputChanged)
     Library:GiveSignal(InputBegan)
     
     UI.Destroying:Once(function()
-        CleanupActiveDrag()
+        if InputChanged and InputChanged.Connected then
+            InputChanged:Disconnect()
+        end
 
         if InputBegan and InputBegan.Connected then
             InputBegan:Disconnect()
+        end
+
+        if Changed and Changed.Connected then
+            Changed:Disconnect()
+        end
+
+        local IdxChanged = table.find(Library.Signals, InputChanged)
+        if IdxChanged then
+            table.remove(Library.Signals, IdxChanged)
         end
 
         local IdxBegan = table.find(Library.Signals, InputBegan)
@@ -1741,22 +1744,10 @@ function Library:MakeResizable(UI: GuiObject, DragFrame: GuiObject, Callback: ()
     local Dragging = false
     local Changed
     local InputBegan
-    local ActiveInputConnection
-
-    local function CleanupActiveResize()
-        Dragging = false
-        if Changed and Changed.Connected then
-            Changed:Disconnect()
-            Changed = nil
-        end
-        if ActiveInputConnection and ActiveInputConnection.Connected then
-            ActiveInputConnection:Disconnect()
-            ActiveInputConnection = nil
-        end
-    end
+    local InputChanged
 
     InputBegan = DragFrame.InputBegan:Connect(function(Input: InputObject)
-        if not IsClickInput(Input) or Dragging then
+        if not IsClickInput(Input) then
             return
         end
 
@@ -1765,24 +1756,31 @@ function Library:MakeResizable(UI: GuiObject, DragFrame: GuiObject, Callback: ()
         Dragging = true
 
         Changed = Input.Changed:Connect(function()
-            if Input.UserInputState == Enum.UserInputState.End then
-                CleanupActiveResize()
-            end
-        end)
-
-        --// Follow mouse / touch movement (fires every frame the pointer moves, so dragging stays smooth).
-        --// For touch, only follow the finger that started the drag.
-        ActiveInputConnection = UserInputService.InputChanged:Connect(function(MoveInput: InputObject)
-            if not Dragging or not IsHoverInput(MoveInput) then return end
-            if Input.UserInputType == Enum.UserInputType.Touch and MoveInput ~= Input then return end
-            if Input.UserInputType ~= Enum.UserInputType.Touch and MoveInput.UserInputType ~= Enum.UserInputType.MouseMovement then return end
-
-            if not UI.Visible or not (ScreenGui and ScreenGui.Parent) then
-                CleanupActiveResize()
+            if Input.UserInputState ~= Enum.UserInputState.End then
                 return
             end
 
-            local Delta = MoveInput.Position - StartPos
+            Dragging = false
+            if Changed and Changed.Connected then
+                Changed:Disconnect()
+                Changed = nil
+            end
+        end)
+    end)
+
+    InputChanged = UserInputService.InputChanged:Connect(function(Input: InputObject)
+        if not UI.Visible or not (ScreenGui and ScreenGui.Parent) then
+            Dragging = false
+            if Changed and Changed.Connected then
+                Changed:Disconnect()
+                Changed = nil
+            end
+
+            return
+        end
+
+        if Dragging and IsHoverInput(Input) then
+            local Delta = Input.Position - StartPos
             UI.Size = UDim2.new(
                 FrameSize.X.Scale,
                 math.clamp(FrameSize.X.Offset + Delta.X, Library.MinSize.X, math.huge),
@@ -1792,16 +1790,28 @@ function Library:MakeResizable(UI: GuiObject, DragFrame: GuiObject, Callback: ()
             if Callback then
                 Library:SafeCallback(Callback)
             end
-        end)
+        end
     end)
 
+    Library:GiveSignal(InputChanged)
     Library:GiveSignal(InputBegan)
 
     UI.Destroying:Once(function()
-        CleanupActiveResize()
+        if InputChanged and InputChanged.Connected then
+            InputChanged:Disconnect()
+        end
 
         if InputBegan and InputBegan.Connected then
             InputBegan:Disconnect()
+        end
+
+        if Changed and Changed.Connected then
+            Changed:Disconnect()
+        end
+
+        local IdxChanged = table.find(Library.Signals, InputChanged)
+        if IdxChanged then
+            table.remove(Library.Signals, IdxChanged)
         end
 
         local IdxBegan = table.find(Library.Signals, InputBegan)
@@ -2899,7 +2909,7 @@ end
 
 local OnlineFetchIcons, OnlineIcons = pcall(function()
     return (loadstring(
-        game:HttpGet("https://raw.githubusercontent.com/notpoiu/lucide-roblox-direct/refs/heads/main/source.lua")
+        game:HttpGet("https://raw.githubusercontent.com/mstudio45/lucide-roblox-direct/refs/heads/main/source.lua")
     ) :: () -> IconModule)()
 end)
 if OnlineFetchIcons and OnlineIcons then
@@ -4259,7 +4269,7 @@ do
             Parent = InfoHolder,
         })
 
-        New("UIStroke", {
+        local HueBoxStroke = New("UIStroke", {
             Color = "OutlineColor",
             Parent = HueBox,
         })
@@ -4273,7 +4283,7 @@ do
             Parent = InfoHolder,
         })
 
-        New("UIStroke", {
+        local RgbBoxStroke = New("UIStroke", {
             Color = "OutlineColor",
             Parent = RgbBox,
         })
@@ -4599,6 +4609,27 @@ do
 
             ColorPicker:Update()
         end))
+
+        for _, BoxPair in { 
+            { HueBox, HueBoxStroke }, 
+            { RgbBox, RgbBoxStroke } 
+        } do
+            local TextBoxInstance, Stroke = BoxPair[1], BoxPair[2]
+
+            table.insert(ColorPicker.Connections, TextBoxInstance.Focused:Connect(function()
+                Library.Registry[Stroke].Color = "AccentColor"
+                TweenService:Create(Stroke, Library.TweenInfo, {
+                    Color = Library.Scheme.AccentColor,
+                }):Play()
+            end))
+
+            table.insert(ColorPicker.Connections, TextBoxInstance.FocusLost:Connect(function()
+                Library.Registry[Stroke].Color = "OutlineColor"
+                TweenService:Create(Stroke, Library.TweenInfo, {
+                    Color = Library.Scheme.OutlineColor,
+                }):Play()
+            end))
+        end
 
         ColorPicker:Display()
 
@@ -5917,7 +5948,7 @@ do
             Parent = Box,
         })
 
-        New("UIStroke", {
+        local BoxStroke = New("UIStroke", {
             Color = "OutlineColor",
             Parent = Box,
         })
@@ -6010,6 +6041,24 @@ do
                 Input:SetValue(Box.Text)
             end))
         end
+
+        table.insert(Input.Connections, Box.Focused:Connect(function()
+            if Input.Disabled then
+                return
+            end
+
+            Library.Registry[BoxStroke].Color = "AccentColor"
+            TweenService:Create(BoxStroke, Library.TweenInfo, {
+                Color = Library.Scheme.AccentColor,
+            }):Play()
+        end))
+
+        table.insert(Input.Connections, Box.FocusLost:Connect(function()
+            Library.Registry[BoxStroke].Color = "OutlineColor"
+            TweenService:Create(BoxStroke, Library.TweenInfo, {
+                Color = Library.Scheme.OutlineColor,
+            }):Play()
+        end))
 
         if typeof(Input.Tooltip) == "string" or typeof(Input.DisabledTooltip) == "string" then
             Input.TooltipTable = Library:AddTooltip(Input.Tooltip, Input.DisabledTooltip, Box)
@@ -8991,9 +9040,17 @@ function Library:SetNotifySide(Side: string)
     end
 end
 
-function Library:Notify(...)
+Library.Notify = function(...)
+    -- Works as Library:Notify(...) and Library.Notify(...). Called with ":" the first
+    -- argument is the library itself, which used to show up as a "nil / nil" notification.
+    local Args = table.pack(...)
+
+    if Args[1] == Library then
+        Args = table.pack(select(2, ...))
+    end
+
     local Data = {}
-    local Info = select(1, ...)
+    local Info = Args[1]
 
     if typeof(Info) == "table" then
         Data.Title = tostring(Info.Title)
@@ -9015,9 +9072,9 @@ function Library:Notify(...)
         Data.Volume = tonumber(Info.Volume) or 3
     else
         Data.Description = tostring(Info)
-        Data.Time = select(2, ...) or 5
-        Data.SoundId = select(3, ...)
-        Data.Volume = select(4, ...) or 3
+        Data.Time = Args[2] or 5
+        Data.SoundId = Args[3]
+        Data.Volume = Args[4] or 3
     end
     Data.Destroyed = false
 
@@ -9449,13 +9506,13 @@ function Library:CreateWindow(WindowInfo)
 
         Glow = New("ImageLabel", {
             BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(-20, -20),
+            Size = UDim2.new(1, 40, 1, 40),
+            ZIndex = -1,
             Image = CustomImageManager.GetAsset("Glow"),
             ImageColor3 = function()
                 return Library:GetBetterColor(Library.Scheme.AccentColor, -1)
             end,
-            Position = UDim2.fromOffset(-20, -20),
-            Size = UDim2.new(1, 40, 1, 40),
-            ZIndex = -1,
             Parent = MainFrame,
         })
 
@@ -9611,8 +9668,8 @@ function Library:CreateWindow(WindowInfo)
 
         SearchBox = New("TextBox", {
             BackgroundColor3 = "MainColor",
-            PlaceholderText = "Search...",
             Size = WindowInfo.SearchbarSize,
+            PlaceholderText = "Search...",
             TextSize = 14,
             TextXAlignment = Enum.TextXAlignment.Left,
             Visible = not (WindowInfo.DisableSearch or false),
@@ -9957,6 +10014,27 @@ function Library:CreateWindow(WindowInfo)
 
     local function ApplyCompact()
         IsCompact = Window:GetSidebarWidth() == WindowInfo.SidebarCompactWidth
+        if WindowInfo.DisableCompactingSnap then
+            IsCompact = Window:GetSidebarWidth() <= WindowInfo.CompactWidthActivation
+        end
+
+        WindowTitle.Visible = not IsCompact
+        if not WindowInfo.Icon then
+            WindowIcon.Visible = IsCompact
+        end
+
+        for _, Button in Library.TabButtons do
+            if not Button.Icon then
+                continue
+            end
+
+            Button.Label.Visible = not IsCompact
+            Button.Padding.PaddingBottom = UDim.new(0, IsCompact and 8 or 11)
+            Button.Padding.PaddingLeft = UDim.new(0, IsCompact and 8 or 12)
+            Button.Padding.PaddingRight = UDim.new(0, IsCompact and 8 or 12)
+            Button.Padding.PaddingTop = UDim.new(0, IsCompact and 8 or 11)
+            Button.Icon.SizeConstraint = IsCompact and Enum.SizeConstraint.RelativeXY or Enum.SizeConstraint.RelativeYY
+        end
     end
 
     function Window:IsSidebarCompacted()
@@ -10017,7 +10095,7 @@ function Library:CreateWindow(WindowInfo)
             local Info = select(1, ...)
             Name = Info.Name or "Tab"
             Icon = Info.Icon
-            Description = Info.Description or "No information for this tab."
+            Description = Info.Description or "No information provided"
             Fullsize = Info.Fullsize
             Order = Info.Order
         else
@@ -13578,6 +13656,1611 @@ Library:GiveSignal(Players.PlayerRemoving:Connect(OnPlayerChange))
 Library:GiveSignal(Teams.ChildAdded:Connect(OnTeamChange))
 Library:GiveSignal(Teams.ChildRemoved:Connect(OnTeamChange))
 
+
+--// Farm Stats + Farm HUD \\--
+-- Shared look: Scheme colours, the library font, an accent "spine" on every card and
+-- accent corner brackets on the black-screen card.
+local FarmShared = {}
+do
+    function FarmShared.Dim(Mult: number)
+        return function()
+            local H, S, V = Library.Scheme.FontColor:ToHSV()
+            return Color3.fromHSV(H, S, V * Mult)
+        end
+    end
+
+    function FarmShared.Corner(Parent: Instance, Radius: number)
+        return New("UICorner", {
+            CornerRadius = UDim.new(0, Radius),
+            Parent = Parent,
+        })
+    end
+
+    function FarmShared.Padding(Parent: Instance, Top: number, Right: number, Bottom: number, Left: number)
+        return New("UIPadding", {
+            PaddingTop = UDim.new(0, Top),
+            PaddingRight = UDim.new(0, Right),
+            PaddingBottom = UDim.new(0, Bottom),
+            PaddingLeft = UDim.new(0, Left),
+            Parent = Parent,
+        })
+    end
+
+    function FarmShared.Number(n)
+        n = tonumber(n)
+
+        if not n then
+            return "0"
+        end
+
+        local Sign = n < 0 and "-" or ""
+        n = math.abs(n)
+
+        if n >= 1e15 then
+            return Sign .. string.format("%.2e", n)
+        end
+
+        local Text = tostring(math.floor(n))
+
+        while true do
+            local Count
+            Text, Count = Text:gsub("^(%d+)(%d%d%d)", "%1,%2")
+
+            if Count == 0 then
+                break
+            end
+        end
+
+        return Sign .. Text
+    end
+
+    function FarmShared.Compact(n)
+        n = tonumber(n) or 0
+
+        local Abs = math.abs(n)
+        local Units = { { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e3, "k" } }
+
+        for _, Unit in Units do
+            if Abs >= Unit[1] then
+                local Text = string.format("%.1f", n / Unit[1]):gsub("%.0$", "")
+                return Text .. Unit[2]
+            end
+        end
+
+        return tostring(math.floor(n + 0.5))
+    end
+
+    function FarmShared.Clock(Seconds)
+        Seconds = math.max(0, math.floor(tonumber(Seconds) or 0))
+
+        return string.format("%02d:%02d:%02d", math.floor(Seconds / 3600), math.floor(Seconds % 3600 / 60), Seconds % 60)
+    end
+
+    function FarmShared.Duration(Seconds)
+        Seconds = math.max(0, math.floor(tonumber(Seconds) or 0))
+
+        local H, M, S = math.floor(Seconds / 3600), math.floor(Seconds % 3600 / 60), Seconds % 60
+
+        if H > 0 then
+            return string.format("%dh %02dm", H, M)
+        elseif M > 0 then
+            return string.format("%dm %02ds", M, S)
+        end
+
+        return string.format("%ds", S)
+    end
+
+    function FarmShared.Icon(Icon)
+        if Icon == nil or Icon == "" then
+            return nil
+        end
+
+        local Data = Library:GetCustomIcon(Icon)
+
+        if Data and Data.Url then
+            return Data
+        end
+
+        local Text = tostring(Icon)
+
+        return {
+            Url = Text:find("^rbxasset") and Text or ("rbxassetid://" .. Text),
+            ImageRectOffset = Vector2.zero,
+            ImageRectSize = Vector2.zero,
+        }
+    end
+
+    -- A thin vertical accent bar that fades out downwards (the "spine" of every card)
+    function FarmShared.Spine(Parent: Instance, Inset: number, ZIndex: number)
+        local Spine = New("Frame", {
+            Name = "Spine",
+            BackgroundColor3 = "AccentColor",
+            Position = UDim2.fromOffset(0, Inset),
+            Size = UDim2.new(0, 3, 1, -Inset * 2),
+            ZIndex = ZIndex,
+            Parent = Parent,
+        })
+        FarmShared.Corner(Spine, 2)
+        New("UIGradient", {
+            Rotation = 90,
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 0),
+                NumberSequenceKeypoint.new(1, 0.75),
+            }),
+            Parent = Spine,
+        })
+
+        return Spine
+    end
+
+    -- Accent L-brackets just outside each corner of a frame
+    function FarmShared.Brackets(Parent: Instance, Length: number, Gap: number, ZIndex: number)
+        local Corners = {
+            { Vector2.new(0, 0), UDim2.fromOffset(-Gap, -Gap) },
+            { Vector2.new(1, 0), UDim2.new(1, Gap, 0, -Gap) },
+            { Vector2.new(0, 1), UDim2.new(0, -Gap, 1, Gap) },
+            { Vector2.new(1, 1), UDim2.new(1, Gap, 1, Gap) },
+        }
+
+        for _, Corner in Corners do
+            local Anchor, Position = Corner[1], Corner[2]
+            local Holder = New("Frame", {
+                BackgroundTransparency = 1,
+                AnchorPoint = Anchor,
+                Position = Position,
+                Size = UDim2.fromOffset(Length, Length),
+                ZIndex = ZIndex,
+                Parent = Parent,
+            })
+
+            New("Frame", {
+                BackgroundColor3 = "AccentColor",
+                AnchorPoint = Vector2.new(Anchor.X, Anchor.Y),
+                Position = UDim2.fromScale(Anchor.X, Anchor.Y),
+                Size = UDim2.new(1, 0, 0, 2),
+                ZIndex = ZIndex,
+                Parent = Holder,
+            })
+            New("Frame", {
+                BackgroundColor3 = "AccentColor",
+                AnchorPoint = Vector2.new(Anchor.X, Anchor.Y),
+                Position = UDim2.fromScale(Anchor.X, Anchor.Y),
+                Size = UDim2.new(0, 2, 1, 0),
+                ZIndex = ZIndex,
+                Parent = Holder,
+            })
+        end
+    end
+
+    function FarmShared.Button(Parent: Instance, Text: string, Size: UDim2, TextSize: number, ZIndex: number)
+        local Button = New("TextButton", {
+            BackgroundColor3 = "MainColor",
+            Text = Text,
+            TextSize = TextSize,
+            Size = Size,
+            ZIndex = ZIndex,
+            Parent = Parent,
+        })
+        FarmShared.Corner(Button, 5)
+        Library:AddOutline(Button)
+
+        Button.MouseEnter:Connect(function()
+            TweenService:Create(Button, Library.TweenInfo, {
+                BackgroundColor3 = Library:GetBetterColor(Library.Scheme.MainColor, 12),
+            }):Play()
+        end)
+        Button.MouseLeave:Connect(function()
+            TweenService:Create(Button, Library.TweenInfo, {
+                BackgroundColor3 = Library.Scheme.MainColor,
+            }):Play()
+        end)
+
+        return Button
+    end
+
+    -- Sets a text colour: a Color3 stays fixed, a Scheme key / function follows the theme.
+    -- Only touches TextColor3 in the registry so the font keeps following the theme too.
+    function FarmShared.TextColor(Label: TextLabel, Value)
+        local Entry = Library.Registry[Label] or {}
+
+        if typeof(Value) == "Color3" then
+            Entry.TextColor3 = nil
+            Label.TextColor3 = Value
+        else
+            Entry.TextColor3 = Value
+            Label.TextColor3 = typeof(Value) == "function" and Value() or Library.Scheme[Value]
+        end
+
+        Library.Registry[Label] = Entry
+    end
+
+    -- Keeps a holder exactly as tall as its auto-sized body (scale-sized decorations such as
+    -- the spine and the corner brackets would otherwise feed back into AutomaticSize)
+    function FarmShared.FollowHeight(Holder: GuiObject, Body: GuiObject, GetScale: (() -> number)?, Width: UDim?)
+        local function Update()
+            local Factor = GetScale and GetScale() or 1
+            Holder.Size = UDim2.new(Width or Holder.Size.X, UDim.new(0, math.ceil(Body.AbsoluteSize.Y / math.max(Factor, 0.01))))
+        end
+
+        Update()
+        return Body:GetPropertyChangedSignal("AbsoluteSize"):Connect(Update)
+    end
+
+    -- Same accent glow the main window uses, behind a frame
+    function FarmShared.Glow(Parent: GuiObject, Spread: number)
+        return New("ImageLabel", {
+            Name = "Glow",
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(-Spread, -Spread),
+            Size = UDim2.new(1, Spread * 2, 1, Spread * 2),
+            ZIndex = math.max(Parent.ZIndex - 1, 0),
+            Image = CustomImageManager.GetAsset("Glow"),
+            ImageColor3 = function()
+                return Library:GetBetterColor(Library.Scheme.AccentColor, -1)
+            end,
+            Parent = Parent,
+        })
+    end
+
+    function FarmShared.Gui(Name: string, DisplayOrder: number)
+        local Gui = New("ScreenGui", {
+            Name = Name,
+            ResetOnSpawn = false,
+            IgnoreGuiInset = true,
+            ZIndexBehavior = Enum.ZIndexBehavior.Global,
+            DisplayOrder = DisplayOrder,
+            Enabled = false,
+        })
+        ParentUI(Gui)
+
+        Gui.DescendantRemoving:Connect(function(Instance)
+            Library:RemoveFromRegistry(Instance)
+        end)
+
+        return Gui
+    end
+end
+
+--[[
+    Library:CreateFarmStats({
+        Title = "MTwin Hub", Subtitle = "Anime Zero",       -- header (Title defaults to the window title)
+        Icon = 121622919214733,                              -- defaults to the window icon
+        Level = 225, TotalWen = 8433620, AllInventory = 101891, Reputation = 33125,
+        Labels = { TotalWen = "Money", AllInventory = "Materials", Reputation = "Gems" },
+        Status = "Online", StatusColor = Color3?,            -- dot is green for "Online"
+        Glow = true,                                         -- accent glow behind the card
+        Disable3D = true, Keep3DOff = function() return false end,  -- 3D off while shown
+        Footer = "text under the card",
+        Visible = false,
+        Materials = { { Name = "Ore", Count = 70, Gain = 2, Icon = id? }, ... },
+    })
+    Methods: SetVisible, Toggle, ResetSession, SetStats, SetMaterials, UpdateMaterial,
+             SetTitle, SetSubtitle, SetLabels, SetStatus, Destroy
+]]
+function Library:CreateFarmStats(Info)
+    Info = Info or {}
+
+    if Library.ActiveFarmStats and Library.ActiveFarmStats.Destroy then
+        pcall(function()
+            Library.ActiveFarmStats:Destroy()
+        end)
+        Library.ActiveFarmStats = nil
+    end
+
+    local Dim, Corner, Padding = FarmShared.Dim, FarmShared.Corner, FarmShared.Padding
+    local Window = Library.Window
+
+    local Farm = {
+        Title = Info.Title or (Window and Window.Title) or "Farm",
+        Icon = Info.Icon or (Window and Window.Icon) or 121622919214733,
+        Visible = false,
+        SessionStart = os.clock(),
+        StartedAt = os.date("%H:%M"),
+        Labels = {
+            Level = "Level",
+            TotalWen = "Total Wen",
+            AllInventory = "All Inventory",
+            Reputation = "Reputation",
+        },
+        Data = {
+            Level = Info.Level or 0,
+            TotalWen = Info.TotalWen or 0,
+            AllInventory = Info.AllInventory or 0,
+            Reputation = Info.Reputation or 0,
+            Status = Info.Status or "Online",
+            StatusColor = Info.StatusColor,
+            Materials = Info.Materials or {},
+        },
+        Connections = {},
+        MaterialRows = {},
+        MaterialRefs = {},
+        StatValues = {},
+        StatCaptions = {},
+    }
+
+    for Key, Text in Info.Labels or {} do
+        Farm.Labels[Key] = Text
+    end
+
+    local FarmGui = FarmShared.Gui("ObsidianFarmStats", 1000)
+    Farm.ScreenGui = FarmGui
+
+    local Backdrop = New("Frame", {
+        Name = "Backdrop",
+        BackgroundColor3 = Color3.new(0, 0, 0),
+        Size = UDim2.fromScale(1, 1),
+        ZIndex = 0,
+        Parent = FarmGui,
+    })
+
+    -- Faint accent glow along the top edge
+    local Glow = New("Frame", {
+        Name = "Glow",
+        BackgroundColor3 = "AccentColor",
+        Size = UDim2.new(1, 0, 0.45, 0),
+        ZIndex = 0,
+        Parent = Backdrop,
+    })
+    New("UIGradient", {
+        Rotation = 90,
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 0.86),
+            NumberSequenceKeypoint.new(1, 1),
+        }),
+        Parent = Glow,
+    })
+
+    local Center = New("Frame", {
+        Name = "Center",
+        BackgroundTransparency = 1,
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(760, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        ZIndex = 2,
+        Parent = FarmGui,
+    })
+    local Scale = New("UIScale", { Parent = Center })
+
+    New("UIListLayout", {
+        FillDirection = Enum.FillDirection.Vertical,
+        HorizontalAlignment = Enum.HorizontalAlignment.Center,
+        Padding = UDim.new(0, 14),
+        Parent = Center,
+    })
+
+    -- The card: holder (no layout) so the corner brackets can sit outside it
+    local Card = New("Frame", {
+        Name = "Card",
+        BackgroundColor3 = "BackgroundColor",
+        Size = UDim2.new(1, 0, 0, 400),
+        LayoutOrder = 1,
+        ZIndex = 2,
+        Parent = Center,
+    })
+    Corner(Card, 10)
+    Library:AddOutline(Card)
+
+    if Info.Glow ~= false then
+        Farm.GlowImage = FarmShared.Glow(Card, 26)
+    end
+
+    local Body = New("Frame", {
+        Name = "Body",
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        ZIndex = 3,
+        Parent = Card,
+    })
+    Padding(Body, 24, 26, 24, 30)
+    New("UIListLayout", {
+        FillDirection = Enum.FillDirection.Vertical,
+        Padding = UDim.new(0, 20),
+        Parent = Body,
+    })
+    table.insert(Farm.Connections, FarmShared.FollowHeight(Card, Body, function()
+        return Scale.Scale
+    end, UDim.new(1, 0)))
+
+    --// Header: logo tile, title / subtitle, status pill
+    local Header = New("Frame", {
+        Name = "Header",
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 56),
+        LayoutOrder = 1,
+        ZIndex = 3,
+        Parent = Body,
+    })
+
+    local LogoTile = New("Frame", {
+        BackgroundColor3 = "MainColor",
+        Size = UDim2.fromOffset(56, 56),
+        ZIndex = 4,
+        Parent = Header,
+    })
+    Corner(LogoTile, 10)
+    New("UIStroke", {
+        Color = "AccentColor",
+        Transparency = 0.45,
+        Thickness = 1,
+        Parent = LogoTile,
+    })
+
+    local LogoData = FarmShared.Icon(Farm.Icon)
+    New("ImageLabel", {
+        Name = "Logo",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(40, 40),
+        Image = LogoData and LogoData.Url or "",
+        ImageRectOffset = LogoData and LogoData.ImageRectOffset or Vector2.zero,
+        ImageRectSize = LogoData and LogoData.ImageRectSize or Vector2.zero,
+        ScaleType = Enum.ScaleType.Fit,
+        ZIndex = 5,
+        Parent = LogoTile,
+    })
+
+    local TitleLabel = New("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(72, 6),
+        Size = UDim2.new(1, -260, 0, 24),
+        Text = Farm.Title,
+        TextSize = 20,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        ZIndex = 4,
+        Parent = Header,
+    })
+
+    local SubtitleLabel = New("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(72, 32),
+        Size = UDim2.new(1, -260, 0, 18),
+        Text = Info.Subtitle or "Farm session",
+        TextSize = 13,
+        TextColor3 = Dim(0.55),
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        ZIndex = 4,
+        Parent = Header,
+    })
+
+    local StatusPill = New("Frame", {
+        Name = "StatusPill",
+        BackgroundColor3 = "MainColor",
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.fromScale(1, 0.5),
+        Size = UDim2.fromOffset(0, 30),
+        AutomaticSize = Enum.AutomaticSize.X,
+        ZIndex = 4,
+        Parent = Header,
+    })
+    Corner(StatusPill, 15)
+    Library:AddOutline(StatusPill)
+    Padding(StatusPill, 0, 14, 0, 12)
+    New("UIListLayout", {
+        FillDirection = Enum.FillDirection.Horizontal,
+        VerticalAlignment = Enum.VerticalAlignment.Center,
+        Padding = UDim.new(0, 8),
+        Parent = StatusPill,
+    })
+
+    local StatusDot = New("Frame", {
+        Name = "Dot",
+        BackgroundColor3 = Color3.fromRGB(80, 200, 120),
+        Size = UDim2.fromOffset(8, 8),
+        LayoutOrder = 1,
+        ZIndex = 5,
+        Parent = StatusPill,
+    })
+    Corner(StatusDot, 4)
+
+    local StatusLabel = New("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.fromOffset(0, 30),
+        AutomaticSize = Enum.AutomaticSize.X,
+        Text = "Online",
+        TextSize = 13,
+        LayoutOrder = 2,
+        ZIndex = 5,
+        Parent = StatusPill,
+    })
+
+    --// Divider with a light that sweeps across it
+    local Divider = New("Frame", {
+        Name = "Divider",
+        BackgroundColor3 = "OutlineColor",
+        Size = UDim2.new(1, 0, 0, 1),
+        ClipsDescendants = true,
+        LayoutOrder = 2,
+        ZIndex = 3,
+        Parent = Body,
+    })
+    local Sweep = New("Frame", {
+        BackgroundColor3 = "AccentColor",
+        Position = UDim2.fromScale(-0.3, 0),
+        Size = UDim2.new(0.3, 0, 1, 0),
+        ZIndex = 4,
+        Parent = Divider,
+    })
+    New("UIGradient", {
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(0.5, 0),
+            NumberSequenceKeypoint.new(1, 1),
+        }),
+        Parent = Sweep,
+    })
+
+    --// Timer row
+    local TimerRow = New("Frame", {
+        Name = "TimerRow",
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 82),
+        LayoutOrder = 3,
+        ZIndex = 3,
+        Parent = Body,
+    })
+
+    New("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(0.6, 0, 0, 14),
+        Text = "SESSION TIME",
+        TextSize = 11,
+        TextColor3 = Dim(0.45),
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 4,
+        Parent = TimerRow,
+    })
+
+    local TimerLabel = New("TextLabel", {
+        Name = "Timer",
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(-2, 16),
+        Size = UDim2.new(0.6, 0, 0, 64),
+        Text = "00:00:00",
+        TextSize = 60,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 4,
+        Parent = TimerRow,
+    })
+
+    local TimerMeta = New("Frame", {
+        BackgroundTransparency = 1,
+        AnchorPoint = Vector2.new(1, 1),
+        Position = UDim2.new(1, 0, 1, -8),
+        Size = UDim2.new(0.4, 0, 0, 40),
+        ZIndex = 4,
+        Parent = TimerRow,
+    })
+    New("UIListLayout", {
+        FillDirection = Enum.FillDirection.Vertical,
+        HorizontalAlignment = Enum.HorizontalAlignment.Right,
+        VerticalAlignment = Enum.VerticalAlignment.Bottom,
+        Padding = UDim.new(0, 4),
+        Parent = TimerMeta,
+    })
+
+    local function MetaLine(Order)
+        return New("TextLabel", {
+            BackgroundTransparency = 1,
+            Size = UDim2.new(1, 0, 0, 16),
+            Text = "",
+            TextSize = 12,
+            TextColor3 = Dim(0.55),
+            TextXAlignment = Enum.TextXAlignment.Right,
+            LayoutOrder = Order,
+            ZIndex = 4,
+            Parent = TimerMeta,
+        })
+    end
+
+    local StartedLabel = MetaLine(1)
+    local SessionLabel = MetaLine(2)
+
+    --// Stat tiles
+    local StatsGrid = New("Frame", {
+        Name = "Stats",
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 74),
+        LayoutOrder = 4,
+        ZIndex = 3,
+        Parent = Body,
+    })
+    New("UIGridLayout", {
+        CellSize = UDim2.new(0.25, -9, 1, 0),
+        CellPadding = UDim2.fromOffset(12, 0),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Parent = StatsGrid,
+    })
+
+    for Order, Key in { "Level", "TotalWen", "AllInventory", "Reputation" } do
+        local Tile = New("Frame", {
+            BackgroundColor3 = "MainColor",
+            LayoutOrder = Order,
+            ZIndex = 4,
+            Parent = StatsGrid,
+        })
+        Corner(Tile, 8)
+        Library:AddOutline(Tile)
+
+        local Inner = New("Frame", {
+            BackgroundTransparency = 1,
+            Size = UDim2.fromScale(1, 1),
+            ZIndex = 5,
+            Parent = Tile,
+        })
+        Padding(Inner, 12, 12, 12, 16)
+
+        Farm.StatCaptions[Key] = New("TextLabel", {
+            BackgroundTransparency = 1,
+            Size = UDim2.new(1, 0, 0, 14),
+            Text = string.upper(Farm.Labels[Key]),
+            TextSize = 11,
+            TextColor3 = Dim(0.5),
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            ZIndex = 5,
+            Parent = Inner,
+        })
+
+        Farm.StatValues[Key] = New("TextLabel", {
+            BackgroundTransparency = 1,
+            AnchorPoint = Vector2.new(0, 1),
+            Position = UDim2.fromScale(0, 1),
+            Size = UDim2.new(1, 0, 0, 26),
+            Text = "0",
+            TextSize = 22,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            ZIndex = 5,
+            Parent = Inner,
+        })
+    end
+
+    --// Materials
+    local MaterialsHead = New("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 14),
+        LayoutOrder = 5,
+        ZIndex = 3,
+        Parent = Body,
+    })
+    New("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.fromScale(0.5, 1),
+        Text = "MATERIALS",
+        TextSize = 11,
+        TextColor3 = Dim(0.45),
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 4,
+        Parent = MaterialsHead,
+    })
+    local MaterialsCount = New("TextLabel", {
+        BackgroundTransparency = 1,
+        AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.fromScale(1, 0),
+        Size = UDim2.fromScale(0.5, 1),
+        Text = "",
+        TextSize = 11,
+        TextColor3 = Dim(0.45),
+        TextXAlignment = Enum.TextXAlignment.Right,
+        ZIndex = 4,
+        Parent = MaterialsHead,
+    })
+
+    local MaterialsFrame = New("Frame", {
+        Name = "Materials",
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        LayoutOrder = 6,
+        ZIndex = 3,
+        Parent = Body,
+    })
+    New("UIGridLayout", {
+        CellSize = UDim2.new(1 / 3, -8, 0, 58),
+        CellPadding = UDim2.fromOffset(12, 12),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Parent = MaterialsFrame,
+    })
+
+    local EmptyLabel = New("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 20),
+        Text = "No materials tracked yet",
+        TextSize = 13,
+        TextColor3 = Dim(0.45),
+        TextXAlignment = Enum.TextXAlignment.Left,
+        LayoutOrder = 7,
+        Visible = false,
+        ZIndex = 4,
+        Parent = Body,
+    })
+
+    --// Under the card: hint + close
+    local Footer = New("Frame", {
+        Name = "Footer",
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 34),
+        LayoutOrder = 2,
+        ZIndex = 2,
+        Parent = Center,
+    })
+    New("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(4, 0),
+        Size = UDim2.new(1, -140, 1, 0),
+        Text = Info.Footer or "The script keeps running behind this screen",
+        TextSize = 12,
+        TextColor3 = Dim(0.4),
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        ZIndex = 3,
+        Parent = Footer,
+    })
+
+    local CloseButton = FarmShared.Button(Footer, "Close", UDim2.fromOffset(120, 34), 14, 3)
+    CloseButton.AnchorPoint = Vector2.new(1, 0)
+    CloseButton.Position = UDim2.fromScale(1, 0)
+
+    --// Behaviour
+    local function ClearMaterials()
+        for _, Row in Farm.MaterialRows do
+            pcall(function()
+                Row:Destroy()
+            end)
+        end
+
+        table.clear(Farm.MaterialRows)
+    end
+
+    local function PaintGain(Pill, GainLabel, Gain)
+        GainLabel.Text = (Gain > 0 and "+" or "") .. FarmShared.Compact(Gain)
+
+        local Entry = Library.Registry[Pill] or {}
+
+        if Gain > 0 then
+            Entry.BackgroundColor3 = nil
+            Pill.BackgroundColor3 = Color3.fromRGB(80, 200, 120)
+            Pill.BackgroundTransparency = 0.82
+            FarmShared.TextColor(GainLabel, Color3.fromRGB(110, 225, 145))
+        else
+            Entry.BackgroundColor3 = "OutlineColor"
+            Pill.BackgroundColor3 = Library.Scheme.OutlineColor
+            Pill.BackgroundTransparency = 0.2
+            FarmShared.TextColor(GainLabel, Gain < 0 and Color3.fromRGB(230, 95, 95) or Dim(0.5))
+        end
+
+        Library.Registry[Pill] = Entry
+    end
+
+    local function RefreshMaterials()
+        local List = Farm.Data.Materials or {}
+
+        -- Same materials in the same order: only change the numbers (no flicker / rebuild)
+        local Same = #List == #Farm.MaterialRows and #List > 0
+
+        if Same then
+            for Index, Mat in ipairs(List) do
+                local Refs = Farm.MaterialRefs[Index]
+
+                if not Refs or Refs.Key ~= tostring(Mat.Name) .. "|" .. tostring(Mat.Icon) then
+                    Same = false
+                    break
+                end
+            end
+        end
+
+        if Same then
+            for Index, Mat in ipairs(List) do
+                local Refs = Farm.MaterialRefs[Index]
+                Refs.Count.Text = FarmShared.Number(Mat.Count or 0) .. " owned"
+                PaintGain(Refs.Pill, Refs.Gain, tonumber(Mat.Gain) or 0)
+            end
+
+            return
+        end
+
+        ClearMaterials()
+        Farm.MaterialRefs = {}
+
+        for Index, Mat in ipairs(List) do
+            local Tile = New("Frame", {
+                Name = "Mat_" .. Index,
+                BackgroundColor3 = "MainColor",
+                LayoutOrder = Index,
+                ZIndex = 4,
+                Parent = MaterialsFrame,
+            })
+            Corner(Tile, 8)
+            Library:AddOutline(Tile)
+
+            local Inner = New("Frame", {
+                BackgroundTransparency = 1,
+                Size = UDim2.fromScale(1, 1),
+                ZIndex = 5,
+                Parent = Tile,
+            })
+            Padding(Inner, 10, 10, 10, 10)
+
+            local IconTile = New("Frame", {
+                BackgroundColor3 = "BackgroundColor",
+                AnchorPoint = Vector2.new(0, 0.5),
+                Position = UDim2.fromScale(0, 0.5),
+                Size = UDim2.fromOffset(38, 38),
+                ZIndex = 5,
+                Parent = Inner,
+            })
+            Corner(IconTile, 6)
+
+            local IconData = FarmShared.Icon(Mat.Icon or Farm.Icon)
+            New("ImageLabel", {
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.fromOffset(28, 28),
+                Image = IconData and IconData.Url or "",
+                ImageRectOffset = IconData and IconData.ImageRectOffset or Vector2.zero,
+                ImageRectSize = IconData and IconData.ImageRectSize or Vector2.zero,
+                ScaleType = Enum.ScaleType.Fit,
+                ZIndex = 6,
+                Parent = IconTile,
+            })
+
+            local Gain = tonumber(Mat.Gain) or 0
+            local Pill = New("Frame", {
+                BackgroundColor3 = Gain > 0 and Color3.fromRGB(80, 200, 120) or "OutlineColor",
+                BackgroundTransparency = Gain > 0 and 0.82 or 0.2,
+                AnchorPoint = Vector2.new(1, 0.5),
+                Position = UDim2.fromScale(1, 0.5),
+                Size = UDim2.fromOffset(0, 22),
+                AutomaticSize = Enum.AutomaticSize.X,
+                ZIndex = 5,
+                Parent = Inner,
+            })
+            Corner(Pill, 11)
+            Padding(Pill, 0, 8, 0, 8)
+            local GainLabel = New("TextLabel", {
+                BackgroundTransparency = 1,
+                Size = UDim2.fromOffset(0, 22),
+                AutomaticSize = Enum.AutomaticSize.X,
+                Text = "",
+                TextSize = 12,
+                ZIndex = 6,
+                Parent = Pill,
+            })
+            PaintGain(Pill, GainLabel, Gain)
+
+            -- Name + count sit between the icon and the pill
+            New("TextLabel", {
+                BackgroundTransparency = 1,
+                Position = UDim2.fromOffset(48, 1),
+                Size = UDim2.new(1, -104, 0, 18),
+                Text = tostring(Mat.Name or "Item"),
+                TextSize = 13,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                ZIndex = 5,
+                Parent = Inner,
+            })
+            local CountLabel = New("TextLabel", {
+                BackgroundTransparency = 1,
+                Position = UDim2.fromOffset(48, 21),
+                Size = UDim2.new(1, -104, 0, 16),
+                Text = FarmShared.Number(Mat.Count or 0) .. " owned",
+                TextSize = 11,
+                TextColor3 = Dim(0.5),
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                ZIndex = 5,
+                Parent = Inner,
+            })
+
+            Farm.MaterialRows[Index] = Tile
+            Farm.MaterialRefs[Index] = { Key = tostring(Mat.Name) .. "|" .. tostring(Mat.Icon), Count = CountLabel, Pill = Pill, Gain = GainLabel }
+        end
+
+        EmptyLabel.Visible = #List == 0
+        MaterialsFrame.Visible = #List > 0
+        MaterialsCount.Text = #List > 0 and (#List .. " tracked") or ""
+    end
+
+    local function RefreshStats()
+        for Key, Label in Farm.StatValues do
+            Label.Text = FarmShared.Number(Farm.Data[Key])
+        end
+
+        for Key, Caption in Farm.StatCaptions do
+            Caption.Text = string.upper(tostring(Farm.Labels[Key] or Key))
+        end
+
+        local Status = tostring(Farm.Data.Status or "Online")
+        StatusLabel.Text = Status
+
+        if Farm.Data.StatusColor then
+            StatusDot.BackgroundColor3 = Farm.Data.StatusColor
+        else
+            StatusDot.BackgroundColor3 = string.lower(Status) == "online" and Color3.fromRGB(80, 200, 120) or Library.Scheme.AccentColor
+        end
+    end
+
+    -- Fits the card on small screens
+    local function Fit()
+        local Camera = workspace.CurrentCamera
+        local Viewport = Camera and Camera.ViewportSize or Vector2.new(1280, 720)
+        local Height = math.max(Center.AbsoluteSize.Y / math.max(Scale.Scale, 0.01), 560)
+
+        Scale.Scale = math.clamp(math.min((Viewport.X - 48) / 760, (Viewport.Y - 48) / Height), 0.45, 1)
+    end
+
+    -- The screen is opaque, so the 3D world does not need drawing behind it (big FPS / CPU save).
+    -- Info.Disable3D = false keeps it drawing; Info.Keep3DOff() = true leaves it off on close
+    -- (for a hub that has its own "Disable 3D Rendering" setting).
+    local function Set3D(Enabled)
+        if Info.Disable3D == false then
+            return
+        end
+
+        if Enabled and type(Info.Keep3DOff) == "function" then
+            local Ok, Keep = pcall(Info.Keep3DOff)
+
+            if Ok and Keep then
+                return
+            end
+        end
+
+        pcall(function()
+            RunService:Set3dRenderingEnabled(Enabled)
+        end)
+    end
+
+    function Farm:SetVisible(Bool)
+        local Was = Farm.Visible
+
+        Farm.Visible = Bool and true or false
+        FarmGui.Enabled = Farm.Visible
+
+        if Farm.Visible then
+            Fit()
+            Set3D(false)
+        elseif Was then
+            Set3D(true)
+        end
+    end
+
+    function Farm:SetGlow(State)
+        if Farm.GlowImage then
+            Farm.GlowImage.Visible = State and true or false
+        end
+    end
+
+    function Farm:Toggle()
+        Farm:SetVisible(not Farm.Visible)
+    end
+
+    function Farm:ResetSession()
+        Farm.SessionStart = os.clock()
+        Farm.StartedAt = os.date("%H:%M")
+    end
+
+    function Farm:SetStats(Stats)
+        Stats = Stats or {}
+
+        for _, Key in { "Level", "TotalWen", "AllInventory", "Reputation", "Status", "StatusColor" } do
+            if Stats[Key] ~= nil then
+                Farm.Data[Key] = Stats[Key]
+            end
+        end
+
+        RefreshStats()
+    end
+
+    function Farm:SetStatus(Text, Color)
+        Farm.Data.Status = Text
+        Farm.Data.StatusColor = Color
+        RefreshStats()
+    end
+
+    function Farm:SetLabels(Labels)
+        for Key, Text in Labels or {} do
+            Farm.Labels[Key] = Text
+        end
+
+        RefreshStats()
+    end
+
+    function Farm:SetTitle(Text)
+        Farm.Title = tostring(Text)
+        TitleLabel.Text = Farm.Title
+    end
+
+    function Farm:SetSubtitle(Text)
+        SubtitleLabel.Text = tostring(Text)
+    end
+
+    function Farm:SetMaterials(List)
+        Farm.Data.Materials = List or {}
+        RefreshMaterials()
+    end
+
+    function Farm:UpdateMaterial(Name, Count, Gain, Icon)
+        local Found = false
+
+        for _, Mat in ipairs(Farm.Data.Materials) do
+            if Mat.Name == Name then
+                if Count ~= nil then Mat.Count = Count end
+                if Gain ~= nil then Mat.Gain = Gain end
+                if Icon ~= nil then Mat.Icon = Icon end
+                Found = true
+                break
+            end
+        end
+
+        if not Found then
+            table.insert(Farm.Data.Materials, {
+                Name = Name,
+                Count = Count or 0,
+                Gain = Gain or 0,
+                Icon = Icon,
+            })
+        end
+
+        RefreshMaterials()
+    end
+
+    function Farm:Destroy()
+        if Farm.Visible then
+            Set3D(true)
+        end
+
+        for _, Conn in Farm.Connections do
+            pcall(function()
+                Conn:Disconnect()
+            end)
+        end
+
+        table.clear(Farm.Connections)
+        ClearMaterials()
+
+        if Farm.SweepTween then
+            pcall(function()
+                Farm.SweepTween:Cancel()
+            end)
+        end
+
+        if FarmGui then
+            FarmGui:Destroy()
+            FarmGui = nil
+        end
+
+        if Library.ActiveFarmStats == Farm then
+            Library.ActiveFarmStats = nil
+        end
+    end
+
+    CloseButton.MouseButton1Click:Connect(function()
+        Farm:SetVisible(false)
+    end)
+
+    Farm.SweepTween = TweenService:Create(Sweep, TweenInfo.new(2.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, false, 0.8), {
+        Position = UDim2.fromScale(1, 0),
+    })
+    Farm.SweepTween:Play()
+
+    table.insert(Farm.Connections, Center:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        if Farm.Visible then
+            Fit()
+        end
+    end))
+
+    pcall(function()
+        table.insert(Farm.Connections, workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+            if Farm.Visible then
+                Fit()
+            end
+        end))
+    end)
+
+    local LastSecond = -1
+    table.insert(Farm.Connections, RunService.Heartbeat:Connect(function()
+        if not Farm.Visible then
+            return
+        end
+
+        local Elapsed = os.clock() - Farm.SessionStart
+        local Second = math.floor(Elapsed)
+
+        if Second == LastSecond then
+            return
+        end
+
+        LastSecond = Second
+        TimerLabel.Text = FarmShared.Clock(Elapsed)
+        StartedLabel.Text = "Started  " .. tostring(Farm.StartedAt)
+        SessionLabel.Text = "Running  " .. FarmShared.Duration(Elapsed)
+    end))
+
+    RefreshStats()
+    RefreshMaterials()
+
+    if Info.Visible then
+        Farm:SetVisible(true)
+    end
+
+    Library.ActiveFarmStats = Farm
+    return Farm
+end
+
+--[[
+    Library:CreateFarmHud({
+        Title = "RAID · CLEARED 0 · WAVE 1/3",
+        Position = UDim2.fromOffset(16, 120), Width = 264,
+        Button = { Text = "Black", Callback = function() Farm:Toggle() end },  -- optional
+        EmptyText = "No items yet", MaxItems = 6,
+        Visible = true,
+    })
+    Methods: SetTitle, SetButton, ResetTimer, SetElapsed, SetRow(Key, Value, Rate?, Color?),
+             SetRows({ { Key, Value, Rate }, ... }), RemoveRow, SetItems({ { Name, Amount, Icon? } }),
+             SetVisible, Toggle, Destroy
+]]
+function Library:CreateFarmHud(Info)
+    Info = Info or {}
+
+    if Library.ActiveFarmHud and Library.ActiveFarmHud.Destroy then
+        pcall(function()
+            Library.ActiveFarmHud:Destroy()
+        end)
+        Library.ActiveFarmHud = nil
+    end
+
+    local Dim, Corner, Padding = FarmShared.Dim, FarmShared.Corner, FarmShared.Padding
+
+    local Hud = {
+        Visible = false,
+        StartedAt = os.clock(),
+        Rows = {},
+        RowOrder = 0,
+        ItemRows = {},
+        MaxItems = Info.MaxItems or 6,
+        Connections = {},
+    }
+
+    local HudGui = FarmShared.Gui("ObsidianFarmHud", 998)
+    Hud.ScreenGui = HudGui
+
+    local Frame = New("Frame", {
+        Name = "Hud",
+        BackgroundColor3 = "BackgroundColor",
+        BackgroundTransparency = Info.Transparency or 0.04,
+        Position = Info.Position or UDim2.new(1, -(Info.Width or 272) - 16, 0, 64),
+        Size = UDim2.fromOffset(Info.Width or 272, 200),
+        Active = true,
+        ZIndex = 2,
+        Parent = HudGui,
+    })
+    Corner(Frame, 8)
+    Library:AddOutline(Frame)
+    Hud.Frame = Frame
+
+    if Info.Glow ~= false then
+        Hud.GlowImage = FarmShared.Glow(Frame, 18)
+    end
+
+    local Body = New("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        ZIndex = 3,
+        Parent = Frame,
+    })
+    Padding(Body, 12, 12, 12, 16)
+    New("UIListLayout", {
+        FillDirection = Enum.FillDirection.Vertical,
+        Padding = UDim.new(0, 8),
+        Parent = Body,
+    })
+    table.insert(Hud.Connections, FarmShared.FollowHeight(Frame, Body, nil, UDim.new(0, Info.Width or 272)))
+
+    --// Header: caption + optional button
+    local Header = New("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 22),
+        LayoutOrder = 1,
+        ZIndex = 3,
+        Parent = Body,
+    })
+
+    local TitleLabel = New("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, -64, 1, 0),
+        Text = string.upper(tostring(Info.Title or "Farm")),
+        TextSize = 12,
+        TextColor3 = Dim(0.6),
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        ZIndex = 4,
+        Parent = Header,
+    })
+
+    local ActionButton = FarmShared.Button(Header, "", UDim2.fromOffset(56, 22), 11, 4)
+    ActionButton.AnchorPoint = Vector2.new(1, 0)
+    ActionButton.Position = UDim2.fromScale(1, 0)
+    ActionButton.Visible = false
+
+    --// Timer
+    local TimerLabel = New("TextLabel", {
+        Name = "Timer",
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 36),
+        Text = "00:00:00",
+        TextSize = 32,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        LayoutOrder = 2,
+        ZIndex = 4,
+        Parent = Body,
+    })
+
+    local function Divider(Order)
+        return New("Frame", {
+            BackgroundColor3 = "OutlineColor",
+            Size = UDim2.new(1, 0, 0, 1),
+            LayoutOrder = Order,
+            ZIndex = 3,
+            Parent = Body,
+        })
+    end
+
+    Divider(3)
+
+    --// Rows
+    local RowsFrame = New("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        LayoutOrder = 4,
+        ZIndex = 3,
+        Parent = Body,
+    })
+    New("UIListLayout", {
+        FillDirection = Enum.FillDirection.Vertical,
+        Padding = UDim.new(0, 5),
+        Parent = RowsFrame,
+    })
+
+    Divider(5)
+
+    --// Items
+    local ItemsFrame = New("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        LayoutOrder = 6,
+        ZIndex = 3,
+        Parent = Body,
+    })
+    New("UIListLayout", {
+        FillDirection = Enum.FillDirection.Vertical,
+        Padding = UDim.new(0, 5),
+        Parent = ItemsFrame,
+    })
+
+    local EmptyLabel = New("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 16),
+        Text = Info.EmptyText or "No items yet",
+        TextSize = 13,
+        TextColor3 = Dim(0.45),
+        TextXAlignment = Enum.TextXAlignment.Left,
+        LayoutOrder = 0,
+        ZIndex = 4,
+        Parent = ItemsFrame,
+    })
+
+    -- Value and an optional dim rate, packed against the right edge
+    local function ValueGroup(Parent, ZIndex)
+        local Group = New("Frame", {
+            BackgroundTransparency = 1,
+            AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.fromScale(1, 0),
+            Size = UDim2.fromOffset(0, 18),
+            AutomaticSize = Enum.AutomaticSize.X,
+            ZIndex = ZIndex,
+            Parent = Parent,
+        })
+        New("UIListLayout", {
+            FillDirection = Enum.FillDirection.Horizontal,
+            HorizontalAlignment = Enum.HorizontalAlignment.Right,
+            VerticalAlignment = Enum.VerticalAlignment.Center,
+            Padding = UDim.new(0, 8),
+            Parent = Group,
+        })
+
+        local Value = New("TextLabel", {
+            BackgroundTransparency = 1,
+            Size = UDim2.fromOffset(0, 18),
+            AutomaticSize = Enum.AutomaticSize.X,
+            Text = "",
+            TextSize = 13,
+            LayoutOrder = 1,
+            ZIndex = ZIndex,
+            Parent = Group,
+        })
+        local Rate = New("TextLabel", {
+            BackgroundTransparency = 1,
+            Size = UDim2.fromOffset(0, 18),
+            AutomaticSize = Enum.AutomaticSize.X,
+            Text = "",
+            TextSize = 11,
+            TextColor3 = Dim(0.45),
+            LayoutOrder = 2,
+            Visible = false,
+            ZIndex = ZIndex,
+            Parent = Group,
+        })
+
+        return Value, Rate
+    end
+
+    local function SetValueColor(Label, Color)
+        FarmShared.TextColor(Label, Color or "FontColor")
+    end
+
+    function Hud:SetRow(Key, Value, Rate, Color)
+        Key = tostring(Key)
+
+        local Row = Hud.Rows[Key]
+
+        if not Row then
+            Hud.RowOrder += 1
+
+            local Holder = New("Frame", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 18),
+                LayoutOrder = Hud.RowOrder,
+                ZIndex = 4,
+                Parent = RowsFrame,
+            })
+            New("TextLabel", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(0.45, 0, 1, 0),
+                Text = Key,
+                TextSize = 13,
+                TextColor3 = Dim(0.6),
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                ZIndex = 4,
+                Parent = Holder,
+            })
+
+            local ValueLabel, RateLabel = ValueGroup(Holder, 4)
+            Row = { Holder = Holder, Value = ValueLabel, Rate = RateLabel }
+            Hud.Rows[Key] = Row
+        end
+
+        Row.Value.Text = tostring(Value == nil and "" or Value)
+        Row.Rate.Text = Rate and tostring(Rate) or ""
+        Row.Rate.Visible = Rate ~= nil and Rate ~= ""
+        SetValueColor(Row.Value, Color)
+    end
+
+    function Hud:SetRows(List)
+        for _, Entry in ipairs(List or {}) do
+            Hud:SetRow(Entry[1] or Entry.Key, Entry[2] or Entry.Value, Entry[3] or Entry.Rate, Entry[4] or Entry.Color)
+        end
+    end
+
+    function Hud:RemoveRow(Key)
+        local Row = Hud.Rows[tostring(Key)]
+
+        if Row then
+            Row.Holder:Destroy()
+            Hud.Rows[tostring(Key)] = nil
+        end
+    end
+
+    function Hud:SetItems(List)
+        List = List or {}
+
+        -- Same items in the same order: update the amounts only
+        if Hud.ItemRefs and #Hud.ItemRefs == math.min(#List, Hud.MaxItems) and #List <= Hud.MaxItems and #List > 0 then
+            local Same = true
+
+            for Index, Item in ipairs(List) do
+                if Hud.ItemRefs[Index].Key ~= tostring(Item.Name or Item[1]) .. "|" .. tostring(Item.Icon) then
+                    Same = false
+                    break
+                end
+            end
+
+            if Same then
+                for Index, Item in ipairs(List) do
+                    local Amount = tonumber(Item.Amount or Item[2]) or 0
+                    local Label = Hud.ItemRefs[Index].Value
+                    Label.Text = (Amount > 0 and "+" or "") .. FarmShared.Compact(Amount)
+                    FarmShared.TextColor(Label, Amount > 0 and Color3.fromRGB(110, 225, 145) or "FontColor")
+                end
+
+                return
+            end
+        end
+
+        Hud.ItemRefs = {}
+
+        for _, Row in Hud.ItemRows do
+            pcall(function()
+                Row:Destroy()
+            end)
+        end
+
+        table.clear(Hud.ItemRows)
+        List = List or {}
+
+        local Shown = 0
+
+        for Index, Item in ipairs(List) do
+            if Shown >= Hud.MaxItems then
+                break
+            end
+
+            Shown += 1
+
+            local Holder = New("Frame", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 18),
+                LayoutOrder = Index,
+                ZIndex = 4,
+                Parent = ItemsFrame,
+            })
+
+            local IconData = FarmShared.Icon(Item.Icon)
+            local NameOffset = 0
+
+            if IconData then
+                NameOffset = 22
+                New("ImageLabel", {
+                    AnchorPoint = Vector2.new(0, 0.5),
+                    Position = UDim2.fromScale(0, 0.5),
+                    Size = UDim2.fromOffset(16, 16),
+                    Image = IconData.Url,
+                    ImageRectOffset = IconData.ImageRectOffset or Vector2.zero,
+                    ImageRectSize = IconData.ImageRectSize or Vector2.zero,
+                    ScaleType = Enum.ScaleType.Fit,
+                    ZIndex = 5,
+                    Parent = Holder,
+                })
+            end
+
+            New("TextLabel", {
+                BackgroundTransparency = 1,
+                Position = UDim2.fromOffset(NameOffset, 0),
+                Size = UDim2.new(1, -(NameOffset + 60), 1, 0),
+                Text = tostring(Item.Name or Item[1] or "Item"),
+                TextSize = 13,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                ZIndex = 5,
+                Parent = Holder,
+            })
+
+            local Amount = tonumber(Item.Amount or Item[2]) or 0
+            local ValueLabel = ValueGroup(Holder, 5)
+            ValueLabel.Text = (Amount > 0 and "+" or "") .. FarmShared.Compact(Amount)
+            SetValueColor(ValueLabel, Amount > 0 and Color3.fromRGB(110, 225, 145) or nil)
+            Hud.ItemRefs[Index] = { Key = tostring(Item.Name or Item[1]) .. "|" .. tostring(Item.Icon), Value = ValueLabel }
+
+            table.insert(Hud.ItemRows, Holder)
+        end
+
+        if #List > Shown then
+            local More = New("TextLabel", {
+                BackgroundTransparency = 1,
+                Size = UDim2.new(1, 0, 0, 16),
+                Text = string.format("+%d more", #List - Shown),
+                TextSize = 11,
+                TextColor3 = Dim(0.45),
+                TextXAlignment = Enum.TextXAlignment.Left,
+                LayoutOrder = 999,
+                ZIndex = 4,
+                Parent = ItemsFrame,
+            })
+            table.insert(Hud.ItemRows, More)
+        end
+
+        EmptyLabel.Visible = #List == 0
+    end
+
+    function Hud:SetTitle(Text)
+        TitleLabel.Text = string.upper(tostring(Text))
+    end
+
+    function Hud:SetButton(Text, Callback)
+        Hud.ButtonCallback = Callback
+        ActionButton.Text = tostring(Text or "")
+        ActionButton.Visible = Text ~= nil and Text ~= ""
+        TitleLabel.Size = ActionButton.Visible and UDim2.new(1, -64, 1, 0) or UDim2.fromScale(1, 1)
+    end
+
+    function Hud:ResetTimer()
+        Hud.StartedAt = os.clock()
+    end
+
+    function Hud:SetElapsed(Seconds)
+        Hud.StartedAt = os.clock() - (tonumber(Seconds) or 0)
+    end
+
+    function Hud:SetVisible(Bool)
+        Hud.Visible = Bool and true or false
+        HudGui.Enabled = Hud.Visible
+    end
+
+    function Hud:Toggle()
+        Hud:SetVisible(not Hud.Visible)
+    end
+
+    function Hud:SetGlow(State)
+        if Hud.GlowImage then
+            Hud.GlowImage.Visible = State and true or false
+        end
+    end
+
+    function Hud:Destroy()
+        for _, Conn in Hud.Connections do
+            pcall(function()
+                Conn:Disconnect()
+            end)
+        end
+
+        table.clear(Hud.Connections)
+
+        if HudGui then
+            HudGui:Destroy()
+            HudGui = nil
+        end
+
+        if Library.ActiveFarmHud == Hud then
+            Library.ActiveFarmHud = nil
+        end
+    end
+
+    ActionButton.MouseButton1Click:Connect(function()
+        if Hud.ButtonCallback then
+            Library:SafeCallback(Hud.ButtonCallback)
+        end
+    end)
+
+    Library:MakeDraggable(Frame, Frame, true)
+
+    local LastSecond = -1
+    table.insert(Hud.Connections, RunService.Heartbeat:Connect(function()
+        if not Hud.Visible then
+            return
+        end
+
+        local Elapsed = os.clock() - Hud.StartedAt
+        local Second = math.floor(Elapsed)
+
+        if Second ~= LastSecond then
+            LastSecond = Second
+            TimerLabel.Text = FarmShared.Clock(Elapsed)
+        end
+    end))
+
+    if Info.Button then
+        Hud:SetButton(Info.Button.Text, Info.Button.Callback)
+    end
+
+    Hud:SetItems({})
+
+    if Info.Visible ~= false then
+        Hud:SetVisible(true)
+    end
+
+    Library.ActiveFarmHud = Hud
+    return Hud
+end
+
+
 --[[
     Inventory Viewer - grid of the player's items
     local Inventory = Library:CreateInventoryViewer({
@@ -14614,6 +16297,20 @@ function Library:Unload()
 
     if Library.ActiveLoading then
         Library.ActiveLoading:Destroy()
+    end
+
+    if Library.ActiveFarmStats then
+        pcall(function()
+            Library.ActiveFarmStats:Destroy()
+        end)
+        Library.ActiveFarmStats = nil
+    end
+
+    if Library.ActiveFarmHud then
+        pcall(function()
+            Library.ActiveFarmHud:Destroy()
+        end)
+        Library.ActiveFarmHud = nil
     end
 
     for Index = #Library.HudElements, 1, -1 do

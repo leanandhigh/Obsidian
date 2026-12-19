@@ -248,7 +248,9 @@ local function IsStringEmpty(String: string): boolean
 end
 
 --// File names SaveManager uses for itself; never listed or used as configs
-local ReservedNames = { autoload = true, autosave = true }
+--// Only names that can't clash with a real config. Windows file names ignore case, so a reserved
+--// "autosave" would hide (and overwrite) a config called "AutoSave".
+local ReservedNames = { autoload = true, _autosave_settings = true }
 local function IsReservedName(Name: string?): boolean
 	if typeof(Name) ~= "string" then
 		return false
@@ -348,7 +350,7 @@ end
 
 local function GetAutoSavePath(): false | string
 	local CurrentSettingsPath = GetCurrentSettingsPath()
-	return if CurrentSettingsPath == false then false else string.format("%s/autosave.json", CurrentSettingsPath)
+	return if CurrentSettingsPath == false then false else string.format("%s/_autosave_settings.json", CurrentSettingsPath)
 end
 
 --// Strips the timestamp so two saves of the same settings compare equal
@@ -1039,6 +1041,11 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 
 	local function RefreshAutoloadConfigLabel()
 		local AutoloadConfigName, Success, _ErrorMessage, ForAccount = SaveManager:GetAutoloadConfig()
+
+		--// An older / overridden GetAutoloadConfig may not return ForAccount: check this account's file
+		if Success and ForAccount == nil then
+			ForAccount = SaveManager:GetAutoloadConfigFor(true) == AutoloadConfigName
+		end
 		AutoloadConfigLabel:SetText(if Success
 			then string.format("Current autoload config: %s (%s)", AutoloadConfigName, if ForAccount then "this account" else "all accounts")
 			else "Current autoload config: none")
