@@ -6,6 +6,7 @@ local clonefunction = (clonefunction or copyfunction or function(func)
 end)
 
 local HttpService: HttpService = cloneref(game:GetService("HttpService"))
+local Players: Players = cloneref(game:GetService("Players"))
 
 --// Fix is_____ functions for shitsploits, those functions should never error, only return a boolean. (why is this still a problem in the big 2026)
 local isfolder, isfile, listfiles = isfolder, isfile, listfiles
@@ -42,7 +43,26 @@ local SaveManager = {
 	LoadingOrder = {},
 	UseLoadingOrder = false,
 
-	AutoloadConfig = nil
+	AutoloadConfig = nil,
+	AutoloadForAccount = false, --// true when the current autoload config is this account's own
+
+	--// Auto Save: writes the current settings into AutoSaveConfig whenever they change
+	AutoSave = false,
+	AutoSaveConfig = nil :: string?,
+	AutoSaveInterval = 10, --// backup check; changes are saved after AutoSaveDelay
+	AutoSaveDelay = 0.5,
+	LastAutoSave = nil,
+}
+
+local AutoSaveState = {
+	Thread = nil,
+	LastData = nil,
+	PausedUntil = 0,
+	Listeners = {},
+	Dirty = false,
+	DirtyAt = 0,
+	WaitForChange = false,
+	LastCheck = 0,
 }
 
 function SaveManager:SetLibrary(Library)
@@ -227,6 +247,19 @@ local function IsStringEmpty(String: string): boolean
 	return if typeof(String) == "string" then Trim(String) == "" else true
 end
 
+--// File names SaveManager uses for itself; never listed or used as configs
+--// Only names that can't clash with a real config. Windows file names ignore case, so a reserved
+--// "autosave" would hide (and overwrite) a config called "AutoSave".
+local ReservedNames = { autoload = true, _autosave_settings = true }
+local function IsReservedName(Name: string?): boolean
+	if typeof(Name) ~= "string" then
+		return false
+	end
+
+	local Lower = string.lower(Trim(Name))
+	return ReservedNames[Lower] == true or string.match(Lower, "^autoload_%d+$") ~= nil
+end
+
 local function IsValidFolderPath(Name: string): boolean
 	return typeof(Name) == "string" and (
 		Trim(Name) ~= "" and
@@ -283,6 +316,46 @@ end
 local function GetAutoloadPath(): false | string
 	local CurrentSettingsPath = GetCurrentSettingsPath()
 	return if CurrentSettingsPath == false then false else string.format("%s/autoload.txt", CurrentSettingsPath)
+end
+
+--// This account's own autoload (autoload_<UserId>.txt); it wins over the all-accounts one
+local function GetAccountAutoloadPath(): false | string
+	local CurrentSettingsPath = GetCurrentSettingsPath()
+	local LocalPlayer = Players.LocalPlayer
+	if CurrentSettingsPath == false or not LocalPlayer then
+		return false
+	end
+
+	return string.format("%s/autoload_%d.txt", CurrentSettingsPath, LocalPlayer.UserId)
+end
+
+local function GetAutoloadPathFor(ForAccount: boolean?): false | string
+	return if ForAccount then GetAccountAutoloadPath() else GetAutoloadPath()
+end
+
+--// Returns the config name stored in an autoload file, or nil
+local function ReadAutoloadFile(Path: false | string): string?
+	if Path == false or not isfile(Path) then
+		return nil
+	end
+
+	local SuccessRead, Name = pcall(readfile, Path)
+	if not SuccessRead or typeof(Name) ~= "string" then
+		return nil
+	end
+
+	Name = Trim(Name)
+	return if Name == "" then nil else Name
+end
+
+local function GetAutoSavePath(): false | string
+	local CurrentSettingsPath = GetCurrentSettingsPath()
+	return if CurrentSettingsPath == false then false else string.format("%s/_autosave_settings.json", CurrentSettingsPath)
+end
+
+--// Strips the timestamp so two saves of the same settings compare equal
+local function StripTimestamp(Data: string): string
+	return (string.gsub(Data, '"timestamp":"[^"]*",?', ""))
 end
 
 --// Indexes \\--
@@ -405,7 +478,7 @@ function SaveManager:RefreshConfigList()
 
 		local Position = RawFileName:gsub("\\", "/"):find("/[^/]*$")
 		local FileName = Position and RawFileName:sub(Position + 1) or RawFileName
-		if not FileName or FileName == "autoload" then continue end
+		if not FileName or IsReservedName(FileName) then continue end
 
 		table.insert(FileNames, FileName)
 	end
@@ -476,7 +549,7 @@ function SaveManager:Save(ConfigName: string): (boolean, string?)
 		return false, "Invalid config name provided"
 	end
 
-	if string.lower(ConfigName) == "autoload" then
+	if IsReservedName(ConfigName) then
 		return false, "Invalid config name provided"
 	end
 
@@ -566,7 +639,15 @@ function SaveManager:Load(ConfigName: string): (boolean, string?)
 		return false, "Failed to read config file"
 	end
 
-	return SaveManager:LoadJSON(Content)
+	--// Hold auto save while the loaded values are applied (they are applied deferred)
+	AutoSaveState.PausedUntil = os.clock() + 1.5
+
+	local Success, ErrorMessage = SaveManager:LoadJSON(Content)
+	if Success then
+		SaveManager:SetAutoSaveConfig(ConfigName, Content)
+	end
+
+	return Success, ErrorMessage
 end
 
 function SaveManager:Delete(ConfigName: string): (boolean | string?)
@@ -584,53 +665,75 @@ function SaveManager:Delete(ConfigName: string): (boolean | string?)
 		return false, "Failed to delete config file: " .. tostring(ErrorMessage)
 	end
 
-	if ConfigName == SaveManager.AutoloadConfig then
-		SaveManager:DeleteAutoLoadConfig()
+	--// Clear any autoload (this account's or all accounts') that points at the deleted config
+	if ReadAutoloadFile(GetAccountAutoloadPath()) == ConfigName then
+		SaveManager:DeleteAutoLoadConfig(true)
+	end
+	if ReadAutoloadFile(GetAutoloadPath()) == ConfigName then
+		SaveManager:DeleteAutoLoadConfig(false)
+	end
+
+	--// Don't let auto save write the deleted config back
+	if ConfigName == SaveManager.AutoSaveConfig then
+		SaveManager:SetAutoSaveConfig(nil)
 	end
 
 	return true
 end
 
 --// Auto Load Config \\--
-function SaveManager:GetAutoloadConfig(): (string, boolean, string?)
+--// Returns (name, found, error?, forAccount). This account's autoload wins over the all-accounts one.
+function SaveManager:GetAutoloadConfig(): (string, boolean, string?, boolean)
 	SaveManager:CheckFolderTree()
 
-	local AutoloadPath = GetAutoloadPath()
-	if AutoloadPath == false then
-		return "none", false, "Invalid path provided"
+	if GetAutoloadPath() == false then
+		return "none", false, "Invalid path provided", false
 	end
 
-	if not isfile(AutoloadPath) then
-		return "none", false, "Autoload config is not set"
+	local Candidates = {
+		{ Name = ReadAutoloadFile(GetAccountAutoloadPath()), ForAccount = true },
+		{ Name = ReadAutoloadFile(GetAutoloadPath()), ForAccount = false },
+	}
+
+	local AnySet = false
+	for _, Candidate in Candidates do
+		local Name = Candidate.Name
+		if Name and not IsReservedName(Name) then
+			AnySet = true
+
+			if DoesConfigExist(Name) then
+				SaveManager.AutoloadConfig = Name
+				SaveManager.AutoloadForAccount = Candidate.ForAccount
+				return Name, true, nil, Candidate.ForAccount
+			end
+		end
 	end
 
-	local SuccessRead, AutoloadConfigName = pcall(readfile, AutoloadPath)
-	if not (SuccessRead and typeof(AutoloadConfigName) == "string") then
-		return "none", false, AutoloadConfigName
-	end
-
-	local ConfigExists = DoesConfigExist(AutoloadConfigName)
-	if not ConfigExists then
-		return "none", false, "Config file not found"
-	end
-
-	SaveManager.AutoloadConfig = AutoloadConfigName
-	return AutoloadConfigName, true
+	SaveManager.AutoloadConfig = nil
+	SaveManager.AutoloadForAccount = false
+	return "none", false, if AnySet then "Config file not found" else "Autoload config is not set", false
 end
 
-function SaveManager:SaveAutoloadConfig(ConfigName: string): (boolean, string?)
+--// Returns the autoload config set for one scope only (this account or all accounts), or nil
+function SaveManager:GetAutoloadConfigFor(ForAccount: boolean?): string?
+	local Name = ReadAutoloadFile(GetAutoloadPathFor(ForAccount))
+	return if Name and not IsReservedName(Name) then Name else nil
+end
+
+--// ForAccount = true: only this Roblox account autoloads it. false / nil: every account does.
+function SaveManager:SaveAutoloadConfig(ConfigName: string, ForAccount: boolean?): (boolean, string?)
 	if IsStringEmpty(ConfigName) then
 		return false, "No config is selected"
 	end
 
 	SaveManager:CheckFolderTree()
 
-	local AutoloadPath = GetAutoloadPath()
+	local AutoloadPath = GetAutoloadPathFor(ForAccount)
 	if AutoloadPath == false then
 		return false, "Invalid path provided"
 	end
 
-	if not DoesConfigExist(ConfigName) then
+	if IsReservedName(ConfigName) or not DoesConfigExist(ConfigName) then
 		return false, "Config does not exist"
 	end
 
@@ -639,7 +742,7 @@ function SaveManager:SaveAutoloadConfig(ConfigName: string): (boolean, string?)
 		return false, ErrorMessage
 	end
 
-	SaveManager.AutoloadConfig = ConfigName
+	SaveManager:GetAutoloadConfig()
 	return true
 end
 
@@ -674,10 +777,11 @@ function SaveManager:LoadAutoloadConfig()
 	})
 end
 
-function SaveManager:DeleteAutoLoadConfig(): (boolean, string?)
+--// ForAccount = true: removes this account's autoload. false / nil: removes the all-accounts one.
+function SaveManager:DeleteAutoLoadConfig(ForAccount: boolean?): (boolean, string?)
 	SaveManager:CheckFolderTree()
 
-	local AutoloadPath = GetAutoloadPath()
+	local AutoloadPath = GetAutoloadPathFor(ForAccount)
 	if AutoloadPath == false then
 		return false, "Invalid path provided"
 	end
@@ -691,8 +795,232 @@ function SaveManager:DeleteAutoLoadConfig(): (boolean, string?)
 		return false, ErrorMessage
 	end
 
-	SaveManager.AutoloadConfig = nil
+	SaveManager:GetAutoloadConfig()
 	return true
+end
+
+--// Auto Save \\--
+local function FireAutoSaveListeners()
+	for _, Listener in AutoSaveState.Listeners do
+		task.spawn(Listener)
+	end
+end
+
+function SaveManager:OnAutoSaveChanged(Callback: () -> ())
+	table.insert(AutoSaveState.Listeners, Callback)
+end
+
+--// Sets which config auto save writes to (nil = none).
+--// KnownContent is the file's current content, if known, so an unchanged state is not rewritten.
+--// WaitForChange: don't write until a setting actually changes (used when a config is only selected,
+--// so picking a config in the list never overwrites it with the current settings by itself).
+function SaveManager:SetAutoSaveConfig(ConfigName: string?, KnownContent: string?, WaitForChange: boolean?)
+	if IsStringEmpty(ConfigName) or IsReservedName(ConfigName) then
+		ConfigName = nil
+	end
+
+	SaveManager.AutoSaveConfig = ConfigName
+	AutoSaveState.LastData = nil
+	AutoSaveState.Dirty = false
+	AutoSaveState.WaitForChange = WaitForChange == true
+
+	if ConfigName then
+		local Content = KnownContent
+		if not Content then
+			local ConfigPath = GetConfigPath(ConfigName)
+			if ConfigPath ~= false and isfile(ConfigPath) then
+				local SuccessRead, FileContent = pcall(readfile, ConfigPath)
+				Content = if SuccessRead then FileContent else nil
+			end
+		end
+
+		if typeof(Content) == "string" then
+			AutoSaveState.LastData = StripTimestamp(Content)
+		end
+	end
+
+	FireAutoSaveListeners()
+end
+
+--// Saves the current settings into the auto save config if they changed since the last save.
+--// Returns (saved, error?)
+function SaveManager:RunAutoSave(): (boolean, string?)
+	local ConfigName = SaveManager.AutoSaveConfig
+	if IsStringEmpty(ConfigName) then
+		return false, "No auto save config"
+	end
+
+	local ConfigPath = GetConfigPath(ConfigName)
+	if ConfigPath == false then
+		return false, "Invalid config name provided"
+	end
+
+	local EncodedData, SuccessEncode, EncodeErrorMessage = SaveManager:SaveJSON(ConfigName)
+	if not SuccessEncode then
+		return false, EncodeErrorMessage
+	end
+
+	local Stripped = StripTimestamp(EncodedData)
+	if Stripped == AutoSaveState.LastData and isfile(ConfigPath) then
+		return false
+	end
+
+	SaveManager:CheckFolderTree()
+
+	local SuccessWrite, ErrorMessage = pcall(writefile, ConfigPath, EncodedData)
+	if not SuccessWrite then
+		return false, "Failed to write config file: " .. tostring(ErrorMessage)
+	end
+
+	AutoSaveState.LastData = Stripped
+	AutoSaveState.WaitForChange = false
+	SaveManager.LastAutoSave = os.date("%H:%M:%S")
+	FireAutoSaveListeners()
+
+	return true
+end
+
+function SaveManager:SetAutoSaveInterval(Seconds: number)
+	SaveManager.AutoSaveInterval = math.max(tonumber(Seconds) or 2, 0.5)
+end
+
+--// Wraps every element's RunChanged so a change marks the settings dirty right away.
+--// Runs again on every tick, so elements created later are picked up too.
+local function HookElements()
+	local Library = SaveManager.Library
+	if not Library then
+		return
+	end
+
+	local function Hook(Index, Element)
+		--// Ignored elements (config list, name box, auto save controls...) never trigger a save
+		if SaveManager.Ignore[Index] or typeof(Element) ~= "table" or rawget(Element, "__AutoSaveHooked") then
+			return
+		end
+
+		local Original = Element.RunChanged
+		if typeof(Original) ~= "function" then
+			return
+		end
+
+		Element.__AutoSaveHooked = true
+		Element.RunChanged = function(...)
+			if os.clock() >= AutoSaveState.PausedUntil then
+				AutoSaveState.Dirty = true
+				if AutoSaveState.WaitForChange then
+					task.defer(FireAutoSaveListeners)
+				end
+				AutoSaveState.WaitForChange = false
+				AutoSaveState.DirtyAt = os.clock()
+			end
+			return Original(...)
+		end
+	end
+
+	for Index, Toggle in Library.Toggles do
+		Hook(Index, Toggle)
+	end
+	for Index, Option in Library.Options do
+		Hook(Index, Option)
+	end
+end
+
+function SaveManager:SetAutoSave(Enabled: boolean)
+	SaveManager.AutoSave = Enabled == true
+	FireAutoSaveListeners()
+
+	if not SaveManager.AutoSave or AutoSaveState.Thread then
+		return
+	end
+
+	HookElements()
+	AutoSaveState.Dirty = not AutoSaveState.WaitForChange
+	AutoSaveState.DirtyAt = 0
+	AutoSaveState.LastCheck = os.clock()
+
+	AutoSaveState.Thread = task.spawn(function()
+		while SaveManager.AutoSave do
+			task.wait(0.25)
+
+			local Library = SaveManager.Library
+			if not SaveManager.AutoSave or (Library and Library.Unloaded) then
+				break
+			end
+
+			HookElements()
+
+			local Now = os.clock()
+			if Now < AutoSaveState.PausedUntil then
+				continue
+			end
+
+			--// Save shortly after a change (lets sliders / typing settle), or on the backup interval
+			local ChangeReady = AutoSaveState.Dirty and Now - AutoSaveState.DirtyAt >= SaveManager.AutoSaveDelay
+			local IntervalReady = not AutoSaveState.WaitForChange
+				and Now - AutoSaveState.LastCheck >= SaveManager.AutoSaveInterval
+			if not (ChangeReady or IntervalReady) then
+				continue
+			end
+
+			AutoSaveState.Dirty = false
+			AutoSaveState.LastCheck = Now
+
+			local _Saved, ErrorMessage = SaveManager:RunAutoSave()
+			if ErrorMessage and ErrorMessage ~= "No auto save config" then
+				warn("[SaveManager] Auto save failed:", ErrorMessage)
+			end
+		end
+
+		AutoSaveState.Thread = nil
+	end)
+end
+
+--// Remembers whether auto save is on and its interval (not the config, that follows what you load)
+function SaveManager:SaveAutoSaveSettings(): (boolean, string?)
+	local AutoSavePath = GetAutoSavePath()
+	if AutoSavePath == false then
+		return false, "Invalid path provided"
+	end
+
+	SaveManager:CheckFolderTree()
+
+	local SuccessEncode, Encoded = pcall(HttpService.JSONEncode, HttpService, {
+		enabled = SaveManager.AutoSave,
+		interval = SaveManager.AutoSaveInterval,
+	})
+	if not SuccessEncode then
+		return false, "Failed to encode auto save settings"
+	end
+
+	local SuccessWrite, ErrorMessage = pcall(writefile, AutoSavePath, Encoded)
+	if not SuccessWrite then
+		return false, ErrorMessage
+	end
+
+	return true
+end
+
+function SaveManager:LoadAutoSaveSettings(): (boolean, number)
+	local AutoSavePath = GetAutoSavePath()
+	if AutoSavePath == false or not isfile(AutoSavePath) then
+		return SaveManager.AutoSave, SaveManager.AutoSaveInterval
+	end
+
+	local SuccessRead, Content = pcall(readfile, AutoSavePath)
+	if not SuccessRead then
+		return SaveManager.AutoSave, SaveManager.AutoSaveInterval
+	end
+
+	local SuccessDecode, Decoded = pcall(HttpService.JSONDecode, HttpService, Content)
+	if not SuccessDecode or typeof(Decoded) ~= "table" then
+		return SaveManager.AutoSave, SaveManager.AutoSaveInterval
+	end
+
+	if typeof(Decoded.interval) == "number" then
+		SaveManager:SetAutoSaveInterval(Decoded.interval)
+	end
+
+	return Decoded.enabled == true, SaveManager.AutoSaveInterval
 end
 
 --// GUI \\--
@@ -712,8 +1040,15 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 	end
 
 	local function RefreshAutoloadConfigLabel()
-		local AutoloadConfigName, _Success, _ErrorMessage = SaveManager:GetAutoloadConfig()
-		AutoloadConfigLabel:SetText(string.format("Current autoload config: %s", AutoloadConfigName))
+		local AutoloadConfigName, Success, _ErrorMessage, ForAccount = SaveManager:GetAutoloadConfig()
+
+		--// An older / overridden GetAutoloadConfig may not return ForAccount: check this account's file
+		if Success and ForAccount == nil then
+			ForAccount = SaveManager:GetAutoloadConfigFor(true) == AutoloadConfigName
+		end
+		AutoloadConfigLabel:SetText(if Success
+			then string.format("Current autoload config: %s (%s)", AutoloadConfigName, if ForAccount then "this account" else "all accounts")
+			else "Current autoload config: none")
 		if ConfigList then
 			RefreshList()
 		end
@@ -736,7 +1071,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 			return
 		end
 
-		if string.lower(ConfigName) == "autoload" then
+		if IsReservedName(ConfigName) then
 			SaveManager.Library:Notify({
 				Title = "Invalid Config Name",
 				Description = string.format("Invalid config name provided: %q", ConfigName),
@@ -762,6 +1097,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 			Time = 3,
 			Icon = "circle-check"
 		})
+		SaveManager:SetAutoSaveConfig(ConfigName)
 		RefreshList()
 	end)
 
@@ -774,6 +1110,13 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 		Values = SaveManager:RefreshConfigList(),
 		AllowNull = true,
 		Multi = false,
+
+		--// Selecting a config makes it the auto save config (it is only written once a setting changes)
+		Callback = function(Value)
+			if not IsStringEmpty(Value) and Value ~= SaveManager.AutoSaveConfig then
+				SaveManager:SetAutoSaveConfig(Value, nil, true)
+			end
+		end,
 
 		FormatDisplayValue = function(Value: any)
 			if Value == SaveManager.AutoloadConfig then
@@ -842,6 +1185,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 				return
 			end
 
+			SaveManager:SetAutoSaveConfig(ConfigName)
 			SaveManager.Library:Notify({
 				Title = "Config Overwritten",
 				Description = string.format("Successfully overwrote config %q.", ConfigName),
@@ -922,6 +1266,22 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 	--// Autoload Config
 	AutoloadConfigLabel = ConfigurationBox:AddLabel("Current autoload config: none", true)
 
+	ConfigurationBox:AddDropdown("SaveManager_AutoloadScope", {
+		Text = "Autoload For",
+		Values = { "All Accounts", "This Account" },
+		Default = "All Accounts",
+		Tooltip = "This Account: only this Roblox account autoloads the config. It wins over All Accounts.",
+	})
+
+	local function IsAccountScope(): boolean
+		local Scope = SaveManager.Library.Options.SaveManager_AutoloadScope
+		return Scope ~= nil and Scope.Value == "This Account"
+	end
+
+	local function ScopeName(): string
+		return if IsAccountScope() then "this account" else "all accounts"
+	end
+
 	ConfigurationBox:AddButton("Set Autoload", function()
 		local ConfigName = ConfigList.Value
 		if IsStringEmpty(ConfigName) then
@@ -934,7 +1294,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 			return
 		end
 
-		local Success, ErrorMessage = SaveManager:SaveAutoloadConfig(ConfigName)
+		local Success, ErrorMessage = SaveManager:SaveAutoloadConfig(ConfigName, IsAccountScope())
 		if not Success then
 			SaveManager.Library:Notify({
 				Title = "Error",
@@ -946,7 +1306,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 
 		SaveManager.Library:Notify({
 			Title = "Autoload Config Set",
-			Description = string.format("Successfully set autoload config to %q.", ConfigName),
+			Description = string.format("Autoload for %s set to %q.", ScopeName(), ConfigName),
 			Time = 3,
 			Icon = "circle-check"
 		})
@@ -955,7 +1315,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 		Text = "Reset Autoload",
 		DoubleClick = true,
 		Func = function()
-			local Success, ErrorMessage = SaveManager:DeleteAutoLoadConfig()
+			local Success, ErrorMessage = SaveManager:DeleteAutoLoadConfig(IsAccountScope())
 			if not Success then
 				SaveManager.Library:Notify({
 					Title = "Error",
@@ -967,13 +1327,121 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 
 			SaveManager.Library:Notify({
 				Title = "Autoload Config Reset",
-				Description = "Successfully reset the autoload config.",
+				Description = string.format("Autoload for %s was reset.", ScopeName()),
 				Time = 3,
 				Icon = "circle-check"
 			})
 			RefreshAutoloadConfigLabel()
 		end
 	})
+
+	ConfigurationBox:AddDivider()
+
+	--// Auto Save
+	local AutoSaveLabel = ConfigurationBox:AddLabel("Auto save: off")
+
+	local function RefreshAutoSaveLabel()
+		local Text
+
+		if not SaveManager.AutoSave then
+			Text = "Auto save: off"
+		elseif SaveManager.AutoSaveConfig == nil then
+			Text = "Auto save: no config"
+		else
+			Text = "Auto save: " .. SaveManager.AutoSaveConfig
+		end
+
+		AutoSaveLabel:SetText(Text)
+	end
+	SaveManager:OnAutoSaveChanged(RefreshAutoSaveLabel)
+
+	local SavedAutoSaveEnabled, SavedAutoSaveInterval = SaveManager:LoadAutoSaveSettings()
+	local RestoringAutoSave = false
+
+	ConfigurationBox:AddToggle("SaveManager_AutoSave", {
+		Text = "Auto Save",
+		Default = false,
+		Tooltip = "Saves your settings into the selected / loaded config as soon as they change.",
+		Callback = function(Value)
+			if Value then
+				--// Enabling with a config selected in the list makes that the auto save config
+				local SelectedConfig = ConfigList and ConfigList.Value
+				if not IsStringEmpty(SelectedConfig) and SelectedConfig ~= SaveManager.AutoSaveConfig then
+					SaveManager:SetAutoSaveConfig(SelectedConfig, nil, true)
+				end
+
+				if SaveManager.AutoSaveConfig == nil and ConfigList and not RestoringAutoSave then
+					SaveManager.Library:Notify({
+						Title = "Auto Save",
+						Description = "Select, load or create a config to auto save into.",
+						Time = 3,
+						Icon = "triangle-alert",
+					})
+				end
+			end
+
+			SaveManager:SetAutoSave(Value)
+			SaveManager:SaveAutoSaveSettings()
+		end,
+	})
+
+	ConfigurationBox:AddSlider("SaveManager_AutoSaveInterval", {
+		Text = "Backup Save Interval",
+		Tooltip = "Changes are saved right away. This is an extra check for anything that isn't caught.",
+		Default = SavedAutoSaveInterval,
+		Min = 1,
+		Max = 60,
+		Rounding = 0,
+		Suffix = "s",
+		Callback = function(Value)
+			SaveManager:SetAutoSaveInterval(Value)
+			SaveManager:SaveAutoSaveSettings()
+		end,
+	})
+
+	ConfigurationBox:AddButton("Save Now", function()
+		local SelectedConfig = ConfigList and ConfigList.Value
+		if SaveManager.AutoSaveConfig == nil and not IsStringEmpty(SelectedConfig) then
+			SaveManager:SetAutoSaveConfig(SelectedConfig)
+		end
+
+		if SaveManager.AutoSaveConfig == nil then
+			SaveManager.Library:Notify({
+				Title = "Auto Save",
+				Description = "No auto save config. Select, load or create one first.",
+				Time = 3,
+				Icon = "triangle-alert",
+			})
+			return
+		end
+
+		local Saved, ErrorMessage = SaveManager:RunAutoSave()
+		if ErrorMessage then
+			SaveManager.Library:Notify({
+				Title = "Error",
+				Description = string.format("Failed to save %q: %s", SaveManager.AutoSaveConfig, ErrorMessage),
+				Icon = "circle-x",
+			})
+			return
+		end
+
+		SaveManager.Library:Notify({
+			Title = "Config Saved",
+			Description = if Saved
+				then string.format("Saved to %q.", SaveManager.AutoSaveConfig)
+				else string.format("%q is already up to date.", SaveManager.AutoSaveConfig),
+			Time = 3,
+			Icon = "circle-check",
+		})
+	end)
+
+	--// Save one last time when the script unloads
+	SaveManager.Library:OnUnload(function()
+		if SaveManager.AutoSave and SaveManager.AutoSaveConfig then
+			SaveManager:RunAutoSave()
+		end
+		SaveManager.AutoSave = false
+	end)
 
 	ConfigurationBox:AddDivider()
 
@@ -1024,7 +1492,22 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 
 	--// Refresh
 	RefreshAutoloadConfigLabel()
-	SaveManager:SetIgnoreIndexes({ "SaveManager_ConfigList", "SaveManager_ConfigName", "SaveManager_JSON" })
+	SaveManager:SetIgnoreIndexes({
+		"SaveManager_ConfigList",
+		"SaveManager_ConfigName",
+		"SaveManager_JSON",
+		"SaveManager_AutoSave",
+		"SaveManager_AutoSaveInterval",
+		"SaveManager_AutoloadScope",
+	})
+
+	--// Restore auto save state from last session
+	if SavedAutoSaveEnabled then
+		RestoringAutoSave = true
+		SaveManager.Library.Toggles.SaveManager_AutoSave:SetValue(true)
+		RestoringAutoSave = false
+	end
+	RefreshAutoSaveLabel()
 
 	return ConfigurationBox
 end
