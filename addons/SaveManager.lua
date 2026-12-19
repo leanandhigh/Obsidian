@@ -47,7 +47,8 @@ local SaveManager = {
 	--// Auto Save: writes the current settings into AutoSaveConfig whenever they change
 	AutoSave = false,
 	AutoSaveConfig = nil :: string?,
-	AutoSaveInterval = 2,
+	AutoSaveInterval = 10, --// backup check; changes are saved after AutoSaveDelay
+	AutoSaveDelay = 0.5,
 	LastAutoSave = nil,
 }
 
@@ -56,6 +57,9 @@ local AutoSaveState = {
 	LastData = nil,
 	PausedUntil = 0,
 	Listeners = {},
+	Dirty = false,
+	DirtyAt = 0,
+	LastCheck = 0,
 }
 
 function SaveManager:SetLibrary(Library)
@@ -821,6 +825,40 @@ function SaveManager:SetAutoSaveInterval(Seconds: number)
 	SaveManager.AutoSaveInterval = math.max(tonumber(Seconds) or 2, 0.5)
 end
 
+--// Wraps every element's RunChanged so a change marks the settings dirty right away.
+--// Runs again on every tick, so elements created later are picked up too.
+local function HookElements()
+	local Library = SaveManager.Library
+	if not Library then
+		return
+	end
+
+	local function Hook(Element)
+		if typeof(Element) ~= "table" or rawget(Element, "__AutoSaveHooked") then
+			return
+		end
+
+		local Original = Element.RunChanged
+		if typeof(Original) ~= "function" then
+			return
+		end
+
+		Element.__AutoSaveHooked = true
+		Element.RunChanged = function(...)
+			AutoSaveState.Dirty = true
+			AutoSaveState.DirtyAt = os.clock()
+			return Original(...)
+		end
+	end
+
+	for _, Toggle in Library.Toggles do
+		Hook(Toggle)
+	end
+	for _, Option in Library.Options do
+		Hook(Option)
+	end
+end
+
 function SaveManager:SetAutoSave(Enabled: boolean)
 	SaveManager.AutoSave = Enabled == true
 	FireAutoSaveListeners()
@@ -829,20 +867,40 @@ function SaveManager:SetAutoSave(Enabled: boolean)
 		return
 	end
 
+	HookElements()
+	AutoSaveState.Dirty = true
+	AutoSaveState.DirtyAt = 0
+	AutoSaveState.LastCheck = os.clock()
+
 	AutoSaveState.Thread = task.spawn(function()
 		while SaveManager.AutoSave do
-			task.wait(SaveManager.AutoSaveInterval)
+			task.wait(0.25)
 
 			local Library = SaveManager.Library
 			if not SaveManager.AutoSave or (Library and Library.Unloaded) then
 				break
 			end
 
-			if os.clock() >= AutoSaveState.PausedUntil then
-				local _Saved, ErrorMessage = SaveManager:RunAutoSave()
-				if ErrorMessage and ErrorMessage ~= "No auto save config" then
-					warn("[SaveManager] Auto save failed:", ErrorMessage)
-				end
+			HookElements()
+
+			local Now = os.clock()
+			if Now < AutoSaveState.PausedUntil then
+				continue
+			end
+
+			--// Save shortly after a change (lets sliders / typing settle), or on the backup interval
+			local ChangeReady = AutoSaveState.Dirty and Now - AutoSaveState.DirtyAt >= SaveManager.AutoSaveDelay
+			local IntervalReady = Now - AutoSaveState.LastCheck >= SaveManager.AutoSaveInterval
+			if not (ChangeReady or IntervalReady) then
+				continue
+			end
+
+			AutoSaveState.Dirty = false
+			AutoSaveState.LastCheck = Now
+
+			local _Saved, ErrorMessage = SaveManager:RunAutoSave()
+			if ErrorMessage and ErrorMessage ~= "No auto save config" then
+				warn("[SaveManager] Auto save failed:", ErrorMessage)
 			end
 		end
 
@@ -1210,7 +1268,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 	ConfigurationBox:AddToggle("SaveManager_AutoSave", {
 		Text = "Auto Save",
 		Default = false,
-		Tooltip = "Saves your settings into the selected / loaded config whenever they change.",
+		Tooltip = "Saves your settings into the selected / loaded config as soon as they change.",
 		Callback = function(Value)
 			if Value then
 				--// Enabling with a config selected in the list makes that the auto save config
@@ -1235,10 +1293,11 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 	})
 
 	ConfigurationBox:AddSlider("SaveManager_AutoSaveInterval", {
-		Text = "Auto Save Interval",
+		Text = "Backup Save Interval",
+		Tooltip = "Changes are saved right away. This is an extra check for anything that isn't caught.",
 		Default = SavedAutoSaveInterval,
 		Min = 1,
-		Max = 30,
+		Max = 60,
 		Rounding = 0,
 		Suffix = "s",
 		Callback = function(Value)

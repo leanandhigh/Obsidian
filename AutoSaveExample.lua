@@ -6,7 +6,7 @@
        (Creating a config makes it the auto save config.)
     3. Turn on "Auto Save". The label under it shows "Auto save: on -> <your config>".
     4. Go to the "Test" tab and change the toggles / slider / dropdown / input / color.
-       Within the interval (default 2s) the label shows "Last saved: HH:MM:SS".
+       About half a second after each change the label shows "Last saved: HH:MM:SS".
     5. Press "Unload" (or rejoin), run the script again, select your config, press "Load"
        (or set it as autoload) - everything you changed is back, and Auto Save is still on.
 
@@ -14,9 +14,11 @@
 ]]
 
 local repo = "https://raw.githubusercontent.com/leanandhigh/Obsidian/claude/vigilant-franklin-9cqnbm/"
-local Library = loadstring(game:HttpGet(repo .. "Library.lua"))()
-local ThemeManager = loadstring(game:HttpGet(repo .. "addons/ThemeManager.lua"))()
-local SaveManager = loadstring(game:HttpGet(repo .. "addons/SaveManager.lua"))()
+-- "?v=<time>" skips GitHub's raw file cache (up to ~5 min), so you always get the newest push
+local NoCache = "?v=" .. tostring(os.time())
+local Library = loadstring(game:HttpGet(repo .. "Library.lua" .. NoCache))()
+local ThemeManager = loadstring(game:HttpGet(repo .. "addons/ThemeManager.lua" .. NoCache))()
+local SaveManager = loadstring(game:HttpGet(repo .. "addons/SaveManager.lua" .. NoCache))()
 local Options = Library.Options
 local Toggles = Library.Toggles
 
@@ -97,9 +99,10 @@ local StatusLabel = Status:AddLabel("...", true)
 
 local function UpdateStatus()
 	StatusLabel:SetText(string.format(
-		"Enabled: %s\nConfig: %s\nInterval: %ss\nLast saved: %s",
+		"Enabled: %s\nConfig: %s\nSaves %ss after a change (backup check every %ss)\nLast saved: %s",
 		tostring(SaveManager.AutoSave),
 		tostring(SaveManager.AutoSaveConfig or "none"),
+		tostring(SaveManager.AutoSaveDelay),
 		tostring(SaveManager.AutoSaveInterval),
 		tostring(SaveManager.LastAutoSave or "never")
 	))
