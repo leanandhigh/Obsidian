@@ -1262,23 +1262,17 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 	ConfigurationBox:AddDivider()
 
 	--// Auto Save
-	local AutoSaveLabel = ConfigurationBox:AddLabel("Auto save: off", true)
+	local AutoSaveLabel = ConfigurationBox:AddLabel("Auto save: off")
 
 	local function RefreshAutoSaveLabel()
-		local Target = SaveManager.AutoSaveConfig or "none"
 		local Text
 
 		if not SaveManager.AutoSave then
-			Text = string.format("Auto save: off (config: %s)", Target)
+			Text = "Auto save: off"
 		elseif SaveManager.AutoSaveConfig == nil then
-			Text = "Auto save: on, but no config. Load, create or select one."
+			Text = "Auto save: no config"
 		else
-			Text = string.format("Auto save: on -> %s", Target)
-			if AutoSaveState.WaitForChange then
-				Text ..= "\nSaves when you change a setting"
-			elseif SaveManager.LastAutoSave then
-				Text ..= string.format("\nLast saved: %s", SaveManager.LastAutoSave)
-			end
+			Text = "Auto save: " .. SaveManager.AutoSaveConfig
 		end
 
 		AutoSaveLabel:SetText(Text)
