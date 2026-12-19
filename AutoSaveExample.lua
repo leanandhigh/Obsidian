@@ -27,7 +27,6 @@ pcall(function()
 		Ref = Sha
 	end
 end)
-print("[AutoSaveExample] loading from", Ref)
 
 local repo = "https://raw.githubusercontent.com/leanandhigh/Obsidian/" .. Ref .. "/"
 local Library = loadstring(game:HttpGet(repo .. "Library.lua"))()
@@ -137,23 +136,6 @@ Status:AddButton("Notify on next auto save", function()
 		})
 	end)
 	Library:Notify({ Title = "Auto Save", Description = "Now change something in the Test tab.", Time = 3 })
-end)
-
-Status:AddButton("Print config file", function()
-	local Name = SaveManager.AutoSaveConfig
-	if not Name then
-		Library:Notify({ Title = "Auto Save", Description = "No auto save config yet.", Time = 3 })
-		return
-	end
-
-	local Path = string.format("%s/settings/%s/%s.json", SaveManager.Folder, SaveManager.SubFolder, Name)
-	if SaveManager.SubFolder == "" then
-		Path = string.format("%s/settings/%s.json", SaveManager.Folder, Name)
-	end
-
-	local Ok, Content = pcall(readfile, Path)
-	print(Ok and Content or ("Could not read " .. Path))
-	Library:Notify({ Title = "Auto Save", Description = "Printed to the console (F9).", Time = 3 })
 end)
 
 --// Code API (same as the toggle / slider in the Configuration box)
