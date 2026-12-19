@@ -2,8 +2,10 @@
     Auto Save test
 
     1. Run this script.
-    2. UI Settings tab -> Configuration: type a name in "Config Name" and press "Create Config".
-       (Creating a config makes it the auto save config.)
+    2. UI Settings tab -> Configuration: pick a config in "Config List", or type a name in
+       "Config Name" and press "Create Config". The selected / loaded / created config is the
+       one auto save writes to. Just selecting one doesn't overwrite it: it is only saved
+       after you change a setting.
     3. Turn on "Auto Save". The label under it shows "Auto save: on -> <your config>".
     4. Go to the "Test" tab and change the toggles / slider / dropdown / input / color.
        About half a second after each change the label shows "Last saved: HH:MM:SS".

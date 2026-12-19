@@ -59,6 +59,7 @@ local AutoSaveState = {
 	Listeners = {},
 	Dirty = false,
 	DirtyAt = 0,
+	WaitForChange = false,
 	LastCheck = 0,
 }
 
@@ -758,13 +759,17 @@ end
 
 --// Sets which config auto save writes to (nil = none).
 --// KnownContent is the file's current content, if known, so an unchanged state is not rewritten.
-function SaveManager:SetAutoSaveConfig(ConfigName: string?, KnownContent: string?)
+--// WaitForChange: don't write until a setting actually changes (used when a config is only selected,
+--// so picking a config in the list never overwrites it with the current settings by itself).
+function SaveManager:SetAutoSaveConfig(ConfigName: string?, KnownContent: string?, WaitForChange: boolean?)
 	if IsStringEmpty(ConfigName) or IsReservedName(ConfigName) then
 		ConfigName = nil
 	end
 
 	SaveManager.AutoSaveConfig = ConfigName
 	AutoSaveState.LastData = nil
+	AutoSaveState.Dirty = false
+	AutoSaveState.WaitForChange = WaitForChange == true
 
 	if ConfigName then
 		local Content = KnownContent
@@ -815,6 +820,7 @@ function SaveManager:RunAutoSave(): (boolean, string?)
 	end
 
 	AutoSaveState.LastData = Stripped
+	AutoSaveState.WaitForChange = false
 	SaveManager.LastAutoSave = os.date("%H:%M:%S")
 	FireAutoSaveListeners()
 
@@ -833,8 +839,9 @@ local function HookElements()
 		return
 	end
 
-	local function Hook(Element)
-		if typeof(Element) ~= "table" or rawget(Element, "__AutoSaveHooked") then
+	local function Hook(Index, Element)
+		--// Ignored elements (config list, name box, auto save controls...) never trigger a save
+		if SaveManager.Ignore[Index] or typeof(Element) ~= "table" or rawget(Element, "__AutoSaveHooked") then
 			return
 		end
 
@@ -845,17 +852,23 @@ local function HookElements()
 
 		Element.__AutoSaveHooked = true
 		Element.RunChanged = function(...)
-			AutoSaveState.Dirty = true
-			AutoSaveState.DirtyAt = os.clock()
+			if os.clock() >= AutoSaveState.PausedUntil then
+				AutoSaveState.Dirty = true
+				if AutoSaveState.WaitForChange then
+					task.defer(FireAutoSaveListeners)
+				end
+				AutoSaveState.WaitForChange = false
+				AutoSaveState.DirtyAt = os.clock()
+			end
 			return Original(...)
 		end
 	end
 
-	for _, Toggle in Library.Toggles do
-		Hook(Toggle)
+	for Index, Toggle in Library.Toggles do
+		Hook(Index, Toggle)
 	end
-	for _, Option in Library.Options do
-		Hook(Option)
+	for Index, Option in Library.Options do
+		Hook(Index, Option)
 	end
 end
 
@@ -868,7 +881,7 @@ function SaveManager:SetAutoSave(Enabled: boolean)
 	end
 
 	HookElements()
-	AutoSaveState.Dirty = true
+	AutoSaveState.Dirty = not AutoSaveState.WaitForChange
 	AutoSaveState.DirtyAt = 0
 	AutoSaveState.LastCheck = os.clock()
 
@@ -890,7 +903,8 @@ function SaveManager:SetAutoSave(Enabled: boolean)
 
 			--// Save shortly after a change (lets sliders / typing settle), or on the backup interval
 			local ChangeReady = AutoSaveState.Dirty and Now - AutoSaveState.DirtyAt >= SaveManager.AutoSaveDelay
-			local IntervalReady = Now - AutoSaveState.LastCheck >= SaveManager.AutoSaveInterval
+			local IntervalReady = not AutoSaveState.WaitForChange
+				and Now - AutoSaveState.LastCheck >= SaveManager.AutoSaveInterval
 			if not (ChangeReady or IntervalReady) then
 				continue
 			end
@@ -1036,6 +1050,13 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 		Values = SaveManager:RefreshConfigList(),
 		AllowNull = true,
 		Multi = false,
+
+		--// Selecting a config makes it the auto save config (it is only written once a setting changes)
+		Callback = function(Value)
+			if not IsStringEmpty(Value) and Value ~= SaveManager.AutoSaveConfig then
+				SaveManager:SetAutoSaveConfig(Value, nil, true)
+			end
+		end,
 
 		FormatDisplayValue = function(Value: any)
 			if Value == SaveManager.AutoloadConfig then
@@ -1253,7 +1274,9 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 			Text = "Auto save: on, but no config. Load, create or select one."
 		else
 			Text = string.format("Auto save: on -> %s", Target)
-			if SaveManager.LastAutoSave then
+			if AutoSaveState.WaitForChange then
+				Text ..= "\nSaves when you change a setting"
+			elseif SaveManager.LastAutoSave then
 				Text ..= string.format("\nLast saved: %s", SaveManager.LastAutoSave)
 			end
 		end
@@ -1273,8 +1296,8 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 			if Value then
 				--// Enabling with a config selected in the list makes that the auto save config
 				local SelectedConfig = ConfigList and ConfigList.Value
-				if not IsStringEmpty(SelectedConfig) then
-					SaveManager:SetAutoSaveConfig(SelectedConfig)
+				if not IsStringEmpty(SelectedConfig) and SelectedConfig ~= SaveManager.AutoSaveConfig then
+					SaveManager:SetAutoSaveConfig(SelectedConfig, nil, true)
 				end
 
 				if SaveManager.AutoSaveConfig == nil and ConfigList and not RestoringAutoSave then
@@ -1307,6 +1330,11 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 	})
 
 	ConfigurationBox:AddButton("Save Now", function()
+		local SelectedConfig = ConfigList and ConfigList.Value
+		if SaveManager.AutoSaveConfig == nil and not IsStringEmpty(SelectedConfig) then
+			SaveManager:SetAutoSaveConfig(SelectedConfig)
+		end
+
 		if SaveManager.AutoSaveConfig == nil then
 			SaveManager.Library:Notify({
 				Title = "Auto Save",
