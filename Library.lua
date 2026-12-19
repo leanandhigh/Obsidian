@@ -1697,15 +1697,19 @@ function Library:MakeDraggable(UI: GuiObject, DragFrame: GuiObject, IgnoreToggle
             end
         end)
 
-        ActiveInputConnection = Input.Changed:Connect(function()
-            if not Dragging then return end
+        --// Follow mouse / touch movement (fires every frame the pointer moves, so dragging stays smooth).
+        --// For touch, only follow the finger that started the drag.
+        ActiveInputConnection = UserInputService.InputChanged:Connect(function(MoveInput: InputObject)
+            if not Dragging or not IsHoverInput(MoveInput) then return end
+            if Input.UserInputType == Enum.UserInputType.Touch and MoveInput ~= Input then return end
+            if Input.UserInputType ~= Enum.UserInputType.Touch and MoveInput.UserInputType ~= Enum.UserInputType.MouseMovement then return end
 
             if (not IgnoreToggled and not Library.Toggled) or (IsMainWindow and Library.CantDragForced) or not (ScreenGui and ScreenGui.Parent) then
                 CleanupActiveDrag()
                 return
             end
 
-            local Delta = Input.Position - StartPos
+            local Delta = MoveInput.Position - StartPos
             UI.Position = UDim2.new(
                 FramePos.X.Scale, 
                 FramePos.X.Offset + Delta.X, 
@@ -1766,15 +1770,19 @@ function Library:MakeResizable(UI: GuiObject, DragFrame: GuiObject, Callback: ()
             end
         end)
 
-        ActiveInputConnection = Input.Changed:Connect(function()
-            if not Dragging then return end
+        --// Follow mouse / touch movement (fires every frame the pointer moves, so dragging stays smooth).
+        --// For touch, only follow the finger that started the drag.
+        ActiveInputConnection = UserInputService.InputChanged:Connect(function(MoveInput: InputObject)
+            if not Dragging or not IsHoverInput(MoveInput) then return end
+            if Input.UserInputType == Enum.UserInputType.Touch and MoveInput ~= Input then return end
+            if Input.UserInputType ~= Enum.UserInputType.Touch and MoveInput.UserInputType ~= Enum.UserInputType.MouseMovement then return end
 
             if not UI.Visible or not (ScreenGui and ScreenGui.Parent) then
                 CleanupActiveResize()
                 return
             end
 
-            local Delta = Input.Position - StartPos
+            local Delta = MoveInput.Position - StartPos
             UI.Size = UDim2.new(
                 FrameSize.X.Scale,
                 math.clamp(FrameSize.X.Offset + Delta.X, Library.MinSize.X, math.huge),

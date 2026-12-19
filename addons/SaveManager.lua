@@ -6,6 +6,7 @@ local clonefunction = (clonefunction or copyfunction or function(func)
 end)
 
 local HttpService: HttpService = cloneref(game:GetService("HttpService"))
+local Players: Players = cloneref(game:GetService("Players"))
 
 --// Fix is_____ functions for shitsploits, those functions should never error, only return a boolean. (why is this still a problem in the big 2026)
 local isfolder, isfile, listfiles = isfolder, isfile, listfiles
@@ -43,6 +44,7 @@ local SaveManager = {
 	UseLoadingOrder = false,
 
 	AutoloadConfig = nil,
+	AutoloadForAccount = false, --// true when the current autoload config is this account's own
 
 	--// Auto Save: writes the current settings into AutoSaveConfig whenever they change
 	AutoSave = false,
@@ -248,7 +250,12 @@ end
 --// File names SaveManager uses for itself; never listed or used as configs
 local ReservedNames = { autoload = true, autosave = true }
 local function IsReservedName(Name: string?): boolean
-	return typeof(Name) == "string" and ReservedNames[string.lower(Trim(Name))] == true
+	if typeof(Name) ~= "string" then
+		return false
+	end
+
+	local Lower = string.lower(Trim(Name))
+	return ReservedNames[Lower] == true or string.match(Lower, "^autoload_%d+$") ~= nil
 end
 
 local function IsValidFolderPath(Name: string): boolean
@@ -307,6 +314,36 @@ end
 local function GetAutoloadPath(): false | string
 	local CurrentSettingsPath = GetCurrentSettingsPath()
 	return if CurrentSettingsPath == false then false else string.format("%s/autoload.txt", CurrentSettingsPath)
+end
+
+--// This account's own autoload (autoload_<UserId>.txt); it wins over the all-accounts one
+local function GetAccountAutoloadPath(): false | string
+	local CurrentSettingsPath = GetCurrentSettingsPath()
+	local LocalPlayer = Players.LocalPlayer
+	if CurrentSettingsPath == false or not LocalPlayer then
+		return false
+	end
+
+	return string.format("%s/autoload_%d.txt", CurrentSettingsPath, LocalPlayer.UserId)
+end
+
+local function GetAutoloadPathFor(ForAccount: boolean?): false | string
+	return if ForAccount then GetAccountAutoloadPath() else GetAutoloadPath()
+end
+
+--// Returns the config name stored in an autoload file, or nil
+local function ReadAutoloadFile(Path: false | string): string?
+	if Path == false or not isfile(Path) then
+		return nil
+	end
+
+	local SuccessRead, Name = pcall(readfile, Path)
+	if not SuccessRead or typeof(Name) ~= "string" then
+		return nil
+	end
+
+	Name = Trim(Name)
+	return if Name == "" then nil else Name
 end
 
 local function GetAutoSavePath(): false | string
@@ -626,8 +663,12 @@ function SaveManager:Delete(ConfigName: string): (boolean | string?)
 		return false, "Failed to delete config file: " .. tostring(ErrorMessage)
 	end
 
-	if ConfigName == SaveManager.AutoloadConfig then
-		SaveManager:DeleteAutoLoadConfig()
+	--// Clear any autoload (this account's or all accounts') that points at the deleted config
+	if ReadAutoloadFile(GetAccountAutoloadPath()) == ConfigName then
+		SaveManager:DeleteAutoLoadConfig(true)
+	end
+	if ReadAutoloadFile(GetAutoloadPath()) == ConfigName then
+		SaveManager:DeleteAutoLoadConfig(false)
 	end
 
 	--// Don't let auto save write the deleted config back
@@ -639,44 +680,53 @@ function SaveManager:Delete(ConfigName: string): (boolean | string?)
 end
 
 --// Auto Load Config \\--
-function SaveManager:GetAutoloadConfig(): (string, boolean, string?)
+--// Returns (name, found, error?, forAccount). This account's autoload wins over the all-accounts one.
+function SaveManager:GetAutoloadConfig(): (string, boolean, string?, boolean)
 	SaveManager:CheckFolderTree()
 
-	local AutoloadPath = GetAutoloadPath()
-	if AutoloadPath == false then
-		return "none", false, "Invalid path provided"
+	if GetAutoloadPath() == false then
+		return "none", false, "Invalid path provided", false
 	end
 
-	if not isfile(AutoloadPath) then
-		return "none", false, "Autoload config is not set"
+	local Candidates = {
+		{ Name = ReadAutoloadFile(GetAccountAutoloadPath()), ForAccount = true },
+		{ Name = ReadAutoloadFile(GetAutoloadPath()), ForAccount = false },
+	}
+
+	local AnySet = false
+	for _, Candidate in Candidates do
+		local Name = Candidate.Name
+		if Name and not IsReservedName(Name) then
+			AnySet = true
+
+			if DoesConfigExist(Name) then
+				SaveManager.AutoloadConfig = Name
+				SaveManager.AutoloadForAccount = Candidate.ForAccount
+				return Name, true, nil, Candidate.ForAccount
+			end
+		end
 	end
 
-	local SuccessRead, AutoloadConfigName = pcall(readfile, AutoloadPath)
-	if not (SuccessRead and typeof(AutoloadConfigName) == "string") then
-		return "none", false, AutoloadConfigName
-	end
-
-	if IsReservedName(AutoloadConfigName) then
-		return "none", false, "Autoload config is not set"
-	end
-
-	local ConfigExists = DoesConfigExist(AutoloadConfigName)
-	if not ConfigExists then
-		return "none", false, "Config file not found"
-	end
-
-	SaveManager.AutoloadConfig = AutoloadConfigName
-	return AutoloadConfigName, true
+	SaveManager.AutoloadConfig = nil
+	SaveManager.AutoloadForAccount = false
+	return "none", false, if AnySet then "Config file not found" else "Autoload config is not set", false
 end
 
-function SaveManager:SaveAutoloadConfig(ConfigName: string): (boolean, string?)
+--// Returns the autoload config set for one scope only (this account or all accounts), or nil
+function SaveManager:GetAutoloadConfigFor(ForAccount: boolean?): string?
+	local Name = ReadAutoloadFile(GetAutoloadPathFor(ForAccount))
+	return if Name and not IsReservedName(Name) then Name else nil
+end
+
+--// ForAccount = true: only this Roblox account autoloads it. false / nil: every account does.
+function SaveManager:SaveAutoloadConfig(ConfigName: string, ForAccount: boolean?): (boolean, string?)
 	if IsStringEmpty(ConfigName) then
 		return false, "No config is selected"
 	end
 
 	SaveManager:CheckFolderTree()
 
-	local AutoloadPath = GetAutoloadPath()
+	local AutoloadPath = GetAutoloadPathFor(ForAccount)
 	if AutoloadPath == false then
 		return false, "Invalid path provided"
 	end
@@ -690,7 +740,7 @@ function SaveManager:SaveAutoloadConfig(ConfigName: string): (boolean, string?)
 		return false, ErrorMessage
 	end
 
-	SaveManager.AutoloadConfig = ConfigName
+	SaveManager:GetAutoloadConfig()
 	return true
 end
 
@@ -725,10 +775,11 @@ function SaveManager:LoadAutoloadConfig()
 	})
 end
 
-function SaveManager:DeleteAutoLoadConfig(): (boolean, string?)
+--// ForAccount = true: removes this account's autoload. false / nil: removes the all-accounts one.
+function SaveManager:DeleteAutoLoadConfig(ForAccount: boolean?): (boolean, string?)
 	SaveManager:CheckFolderTree()
 
-	local AutoloadPath = GetAutoloadPath()
+	local AutoloadPath = GetAutoloadPathFor(ForAccount)
 	if AutoloadPath == false then
 		return false, "Invalid path provided"
 	end
@@ -742,7 +793,7 @@ function SaveManager:DeleteAutoLoadConfig(): (boolean, string?)
 		return false, ErrorMessage
 	end
 
-	SaveManager.AutoloadConfig = nil
+	SaveManager:GetAutoloadConfig()
 	return true
 end
 
@@ -987,8 +1038,10 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 	end
 
 	local function RefreshAutoloadConfigLabel()
-		local AutoloadConfigName, _Success, _ErrorMessage = SaveManager:GetAutoloadConfig()
-		AutoloadConfigLabel:SetText(string.format("Current autoload config: %s", AutoloadConfigName))
+		local AutoloadConfigName, Success, _ErrorMessage, ForAccount = SaveManager:GetAutoloadConfig()
+		AutoloadConfigLabel:SetText(if Success
+			then string.format("Current autoload config: %s (%s)", AutoloadConfigName, if ForAccount then "this account" else "all accounts")
+			else "Current autoload config: none")
 		if ConfigList then
 			RefreshList()
 		end
@@ -1206,6 +1259,22 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 	--// Autoload Config
 	AutoloadConfigLabel = ConfigurationBox:AddLabel("Current autoload config: none", true)
 
+	ConfigurationBox:AddDropdown("SaveManager_AutoloadScope", {
+		Text = "Autoload For",
+		Values = { "All Accounts", "This Account" },
+		Default = "All Accounts",
+		Tooltip = "This Account: only this Roblox account autoloads the config. It wins over All Accounts.",
+	})
+
+	local function IsAccountScope(): boolean
+		local Scope = SaveManager.Library.Options.SaveManager_AutoloadScope
+		return Scope ~= nil and Scope.Value == "This Account"
+	end
+
+	local function ScopeName(): string
+		return if IsAccountScope() then "this account" else "all accounts"
+	end
+
 	ConfigurationBox:AddButton("Set Autoload", function()
 		local ConfigName = ConfigList.Value
 		if IsStringEmpty(ConfigName) then
@@ -1218,7 +1287,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 			return
 		end
 
-		local Success, ErrorMessage = SaveManager:SaveAutoloadConfig(ConfigName)
+		local Success, ErrorMessage = SaveManager:SaveAutoloadConfig(ConfigName, IsAccountScope())
 		if not Success then
 			SaveManager.Library:Notify({
 				Title = "Error",
@@ -1230,7 +1299,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 
 		SaveManager.Library:Notify({
 			Title = "Autoload Config Set",
-			Description = string.format("Successfully set autoload config to %q.", ConfigName),
+			Description = string.format("Autoload for %s set to %q.", ScopeName(), ConfigName),
 			Time = 3,
 			Icon = "circle-check"
 		})
@@ -1239,7 +1308,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 		Text = "Reset Autoload",
 		DoubleClick = true,
 		Func = function()
-			local Success, ErrorMessage = SaveManager:DeleteAutoLoadConfig()
+			local Success, ErrorMessage = SaveManager:DeleteAutoLoadConfig(IsAccountScope())
 			if not Success then
 				SaveManager.Library:Notify({
 					Title = "Error",
@@ -1251,7 +1320,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 
 			SaveManager.Library:Notify({
 				Title = "Autoload Config Reset",
-				Description = "Successfully reset the autoload config.",
+				Description = string.format("Autoload for %s was reset.", ScopeName()),
 				Time = 3,
 				Icon = "circle-check"
 			})
@@ -1422,6 +1491,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 		"SaveManager_JSON",
 		"SaveManager_AutoSave",
 		"SaveManager_AutoSaveInterval",
+		"SaveManager_AutoloadScope",
 	})
 
 	--// Restore auto save state from last session
