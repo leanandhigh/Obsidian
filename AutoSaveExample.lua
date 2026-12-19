@@ -15,12 +15,24 @@
     The "Test" tab also shows what auto save is doing right now.
 ]]
 
-local repo = "https://raw.githubusercontent.com/leanandhigh/Obsidian/claude/vigilant-franklin-9cqnbm/"
--- "?v=<time>" skips GitHub's raw file cache (up to ~5 min), so you always get the newest push
-local NoCache = "?v=" .. tostring(os.time())
-local Library = loadstring(game:HttpGet(repo .. "Library.lua" .. NoCache))()
-local ThemeManager = loadstring(game:HttpGet(repo .. "addons/ThemeManager.lua" .. NoCache))()
-local SaveManager = loadstring(game:HttpGet(repo .. "addons/SaveManager.lua" .. NoCache))()
+local Branch = "claude/vigilant-franklin-9cqnbm"
+
+-- GitHub caches branch files for ~5 minutes after a push. Ask which commit the branch is on
+-- and load the files from that exact commit, so you always run the newest version.
+local Ref = Branch
+pcall(function()
+	local Response = game:HttpGet("https://api.github.com/repos/leanandhigh/Obsidian/commits/" .. Branch)
+	local Sha = game:GetService("HttpService"):JSONDecode(Response).sha
+	if typeof(Sha) == "string" and #Sha == 40 then
+		Ref = Sha
+	end
+end)
+print("[AutoSaveExample] loading from", Ref)
+
+local repo = "https://raw.githubusercontent.com/leanandhigh/Obsidian/" .. Ref .. "/"
+local Library = loadstring(game:HttpGet(repo .. "Library.lua"))()
+local ThemeManager = loadstring(game:HttpGet(repo .. "addons/ThemeManager.lua"))()
+local SaveManager = loadstring(game:HttpGet(repo .. "addons/SaveManager.lua"))()
 local Options = Library.Options
 local Toggles = Library.Toggles
 
