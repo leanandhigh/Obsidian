@@ -240,6 +240,12 @@ local function IsStringEmpty(String: string): boolean
 	return if typeof(String) == "string" then Trim(String) == "" else true
 end
 
+--// File names SaveManager uses for itself; never listed or used as configs
+local ReservedNames = { autoload = true, autosave = true }
+local function IsReservedName(Name: string?): boolean
+	return typeof(Name) == "string" and ReservedNames[string.lower(Trim(Name))] == true
+end
+
 local function IsValidFolderPath(Name: string): boolean
 	return typeof(Name) == "string" and (
 		Trim(Name) ~= "" and
@@ -428,7 +434,7 @@ function SaveManager:RefreshConfigList()
 
 		local Position = RawFileName:gsub("\\", "/"):find("/[^/]*$")
 		local FileName = Position and RawFileName:sub(Position + 1) or RawFileName
-		if not FileName or FileName == "autoload" then continue end
+		if not FileName or IsReservedName(FileName) then continue end
 
 		table.insert(FileNames, FileName)
 	end
@@ -499,7 +505,7 @@ function SaveManager:Save(ConfigName: string): (boolean, string?)
 		return false, "Invalid config name provided"
 	end
 
-	if string.lower(ConfigName) == "autoload" then
+	if IsReservedName(ConfigName) then
 		return false, "Invalid config name provided"
 	end
 
@@ -645,6 +651,10 @@ function SaveManager:GetAutoloadConfig(): (string, boolean, string?)
 		return "none", false, AutoloadConfigName
 	end
 
+	if IsReservedName(AutoloadConfigName) then
+		return "none", false, "Autoload config is not set"
+	end
+
 	local ConfigExists = DoesConfigExist(AutoloadConfigName)
 	if not ConfigExists then
 		return "none", false, "Config file not found"
@@ -666,7 +676,7 @@ function SaveManager:SaveAutoloadConfig(ConfigName: string): (boolean, string?)
 		return false, "Invalid path provided"
 	end
 
-	if not DoesConfigExist(ConfigName) then
+	if IsReservedName(ConfigName) or not DoesConfigExist(ConfigName) then
 		return false, "Config does not exist"
 	end
 
@@ -745,7 +755,7 @@ end
 --// Sets which config auto save writes to (nil = none).
 --// KnownContent is the file's current content, if known, so an unchanged state is not rewritten.
 function SaveManager:SetAutoSaveConfig(ConfigName: string?, KnownContent: string?)
-	if IsStringEmpty(ConfigName) or string.lower(ConfigName) == "autoload" then
+	if IsStringEmpty(ConfigName) or IsReservedName(ConfigName) then
 		ConfigName = nil
 	end
 
@@ -929,7 +939,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 			return
 		end
 
-		if string.lower(ConfigName) == "autoload" then
+		if IsReservedName(ConfigName) then
 			SaveManager.Library:Notify({
 				Title = "Invalid Config Name",
 				Description = string.format("Invalid config name provided: %q", ConfigName),
