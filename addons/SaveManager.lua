@@ -48,6 +48,7 @@ local SaveManager = {
 
 	--// Auto Save: writes the current settings into AutoSaveConfig whenever they change
 	AutoSave = false,
+	AutoSaveByDefault = true, --// used until the user flips the toggle; set to false before BuildConfigSection to opt out
 	AutoSaveConfig = nil :: string?,
 	AutoSaveInterval = 10, --// backup check; changes are saved after AutoSaveDelay
 	AutoSaveDelay = 0.5,
@@ -644,7 +645,8 @@ function SaveManager:Load(ConfigName: string): (boolean, string?)
 
 	local Success, ErrorMessage = SaveManager:LoadJSON(Content)
 	if Success then
-		SaveManager:SetAutoSaveConfig(ConfigName, Content)
+		--// Loading alone never rewrites the file (options added later would lose their saved values)
+		SaveManager:SetAutoSaveConfig(ConfigName, Content, true)
 	end
 
 	return Success, ErrorMessage
@@ -1003,17 +1005,17 @@ end
 function SaveManager:LoadAutoSaveSettings(): (boolean, number)
 	local AutoSavePath = GetAutoSavePath()
 	if AutoSavePath == false or not isfile(AutoSavePath) then
-		return SaveManager.AutoSave, SaveManager.AutoSaveInterval
+		return SaveManager.AutoSaveByDefault, SaveManager.AutoSaveInterval
 	end
 
 	local SuccessRead, Content = pcall(readfile, AutoSavePath)
 	if not SuccessRead then
-		return SaveManager.AutoSave, SaveManager.AutoSaveInterval
+		return SaveManager.AutoSaveByDefault, SaveManager.AutoSaveInterval
 	end
 
 	local SuccessDecode, Decoded = pcall(HttpService.JSONDecode, HttpService, Content)
 	if not SuccessDecode or typeof(Decoded) ~= "table" then
-		return SaveManager.AutoSave, SaveManager.AutoSaveInterval
+		return SaveManager.AutoSaveByDefault, SaveManager.AutoSaveInterval
 	end
 
 	if typeof(Decoded.interval) == "number" then
@@ -1437,7 +1439,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 
 	--// Save one last time when the script unloads
 	SaveManager.Library:OnUnload(function()
-		if SaveManager.AutoSave and SaveManager.AutoSaveConfig then
+		if SaveManager.AutoSave and SaveManager.AutoSaveConfig and not AutoSaveState.WaitForChange then
 			SaveManager:RunAutoSave()
 		end
 		SaveManager.AutoSave = false
